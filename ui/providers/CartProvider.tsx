@@ -7,6 +7,13 @@ import { useTranslation } from "react-i18next";
 import { validatePromoCodeAction } from "@/ui/hooks/store/usePromoCodeActions";
 import { validateCart } from "../hooks/store/validateCart";
 import { trackAddToCart, trackRemoveFromCart, trackViewCart, ProductItem } from "@/lib/analytics/gtag";
+import {
+    EXCLUSIVE_PROMO_MESSAGE,
+    computeCartSubtotal,
+    hasExclusivePromo,
+    recalculatePromoDiscounts,
+    resolvePromoStacking,
+} from "@/lib/utils/promoCalculations";
 
 // Note: Ensure 'js-cookie' is installed
 const Cookies = require("js-cookie");
@@ -95,34 +102,13 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
                     }
                 }
 
-                if (anyRemoved) {
-                    // Recalculate discounts with only the still-valid promos
-                    const subtotal = cart.items.reduce((sum, item) => sum + ((item.price - (item.discount || 0)) * item.quantity), 0);
-                    let remainingAmount = subtotal;
+                const isExclusive = hasExclusivePromo(validatedPromos);
+                const subtotal = computeCartSubtotal(cart.items, isExclusive);
+                const finalPromos = recalculatePromoDiscounts(validatedPromos, subtotal);
+                const totalDiscount = finalPromos.reduce((sum, p) => sum + (p.discount || 0), 0);
+                const hasFreeShipping = finalPromos.some(p => p.free_shipping);
 
-                    // First pass: fixed amount discounts
-                    const recalculatedPromos = validatedPromos.map(p => {
-                        if (p.amount_off && p.amount_off > 0) {
-                            const discountValue = Math.min(p.amount_off, remainingAmount);
-                            remainingAmount -= discountValue;
-                            return { ...p, discount: discountValue };
-                        }
-                        return { ...p, discount: 0 };
-                    });
-
-                    // Second pass: percentage discounts
-                    const finalPromos = recalculatedPromos.map(p => {
-                        if (p.percentage_off && p.percentage_off > 0 && !p.amount_off) {
-                            const discountValue = remainingAmount * (p.percentage_off / 100);
-                            remainingAmount -= discountValue;
-                            return { ...p, discount: discountValue };
-                        }
-                        return p;
-                    });
-
-                    const totalDiscount = finalPromos.reduce((sum, p) => sum + p.discount, 0);
-                    const hasFreeShipping = finalPromos.some(p => p.free_shipping);
-
+                if (anyRemoved || finalPromos.length !== cart.promoCodes.length) {
                     setCart(prev => ({
                         ...prev,
                         promoCodes: finalPromos,
@@ -133,31 +119,6 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
                         isAdmin: finalPromos.length === 0 ? false : prev.isAdmin
                     }));
                 } else {
-                    // All promos still valid — just update discount amounts (cart quantities may have changed)
-                    const subtotal = cart.items.reduce((sum, item) => sum + ((item.price - (item.discount || 0)) * item.quantity), 0);
-                    let remainingAmount = subtotal;
-
-                    const recalculatedPromos = validatedPromos.map(p => {
-                        if (p.amount_off && p.amount_off > 0) {
-                            const discountValue = Math.min(p.amount_off, remainingAmount);
-                            remainingAmount -= discountValue;
-                            return { ...p, discount: discountValue };
-                        }
-                        return { ...p, discount: 0 };
-                    });
-
-                    const finalPromos = recalculatedPromos.map(p => {
-                        if (p.percentage_off && p.percentage_off > 0 && !p.amount_off) {
-                            const discountValue = remainingAmount * (p.percentage_off / 100);
-                            remainingAmount -= discountValue;
-                            return { ...p, discount: discountValue };
-                        }
-                        return p;
-                    });
-
-                    const totalDiscount = finalPromos.reduce((sum, p) => sum + p.discount, 0);
-                    const hasFreeShipping = finalPromos.some(p => p.free_shipping);
-
                     setCart(prev => ({
                         ...prev,
                         promoCodes: finalPromos,
@@ -327,6 +288,12 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
             return;
         }
 
+        // Prevent stacking when an exclusive promo code is already active
+        if (hasExclusivePromo(cart.promoCodes)) {
+            toast.error(t('exclusivePromoAppliedMessage') || EXCLUSIVE_PROMO_MESSAGE);
+            return;
+        }
+
         const result = await validatePromoCodeAction(code, cart.items, customerId);
         if (result.isValid && 'isAdmin' in result && result.isAdmin) {
             // Admin promo code - special handling
@@ -336,73 +303,61 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
                 discount: 0,
                 free_shipping: false,
                 is_bogo: false,
-                percentage_off: 0
+                percentage_off: 0,
+                is_exclusive: result.details?.is_exclusive ?? false
             };
+            const resolution = resolvePromoStacking(cart.promoCodes, newPromo);
             setCart(prevCart => ({
                 ...prevCart,
                 promoCode: code,
                 free_shipping: false,
                 discount: 0,
                 promoCodeId: result.details?.id ?? null,
-                promoCodes: [...prevCart.promoCodes, newPromo],
+                promoCodes: resolution.promoCodes,
                 isAdmin: result.isAdmin,
             }));
         }
         else if (result.isValid && 'discount' in result) {
-            // Add new promo with its details (discount will be recalculated)
+            const isExclusive = Boolean(result.details?.is_exclusive);
             const newPromo: AppliedPromoCode = {
                 id: result.details?.id ?? 0,
                 code: code,
-                discount: 0, // Will be recalculated below
+                discount: 0,
                 free_shipping: result.details?.free_shipping ?? false,
                 is_bogo: result.details?.is_bogo ?? false,
                 percentage_off: result.details?.percentage_off ?? 0,
                 amount_off: result.details?.amount_off ?? 0,
-                auto_apply: result.details?.auto_apply ?? false
+                auto_apply: result.details?.auto_apply ?? false,
+                is_exclusive: isExclusive,
             };
 
-            // Recalculate all discounts sequentially
-            const allPromoCodes = [...cart.promoCodes, newPromo];
-            const subtotal = cart.items.reduce((sum, item) => sum + ((item.price - (item.discount || 0)) * item.quantity), 0);
-            let remainingAmount = subtotal;
+            const resolution = resolvePromoStacking(cart.promoCodes, newPromo);
+            if (!resolution.allowed) {
+                toast.error(t('exclusivePromoAppliedMessage') || EXCLUSIVE_PROMO_MESSAGE);
+                return;
+            }
 
-            // First pass: Apply all fixed amount discounts
-            const recalculatedPromos = allPromoCodes.map(p => {
-                if (p.amount_off && p.amount_off > 0) {
-                    const discountValue = Math.min(p.amount_off, remainingAmount);
-                    remainingAmount -= discountValue;
-                    return { ...p, discount: discountValue };
-                }
-                return { ...p, discount: 0 };
-            });
+            const exclusiveActive = hasExclusivePromo(resolution.promoCodes);
+            const subtotal = computeCartSubtotal(cart.items, exclusiveActive);
+            const finalPromos = recalculatePromoDiscounts(resolution.promoCodes, subtotal);
 
-            // Second pass: Apply all percentage discounts on remaining amount
-            const finalPromos = recalculatedPromos.map(p => {
-                if (p.percentage_off && p.percentage_off > 0 && !p.amount_off) {
-                    const discountValue = remainingAmount * (p.percentage_off / 100);
-                    remainingAmount -= discountValue;
-                    return { ...p, discount: discountValue };
-                }
-                return p;
-            });
-
-            const totalDiscount = finalPromos.reduce((sum, p) => sum + p.discount, 0);
+            const totalDiscount = finalPromos.reduce((sum, p) => sum + (p.discount || 0), 0);
             const hasFreeShipping = finalPromos.some(p => p.free_shipping);
 
             setCart(prevCart => ({
                 ...prevCart,
-                promoCode: code,  // Keep last applied for backward compatibility
+                promoCode: code,
                 free_shipping: hasFreeShipping,
                 promoCodeId: result.details?.id ?? null,
                 promoCodes: finalPromos,
                 discount: totalDiscount,
             }));
-            console.log('[CART] Applied promo codes (sequential):', finalPromos.length, 'Total discount:', totalDiscount, 'Free shipping:', hasFreeShipping);
-            console.log('[CART] Promo details - free_shipping:', result.details?.free_shipping, 'code:', code);
-            if (cart.isAdmin) {
+
+            if (isExclusive) {
+                toast.info(t('exclusivePromoAppliedMessage') || EXCLUSIVE_PROMO_MESSAGE, { duration: 4000 });
+            } else if (cart.isAdmin) {
                 toast.info(t('checkout.adminOrder'));
-            }
-            else {
+            } else {
                 toast.success(t('promoApplied', { code }), { duration: 2000 });
             }
         } else {
@@ -445,6 +400,10 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
         // Prevent concurrent calls using ref lock
         if (autoApplyInProgress.current) {
             console.log('[CART] applyAutoPromoCodes already in progress, skipping');
+            return;
+        }
+        // If an exclusive promo code is already active, do not apply any auto-apply promos
+        if (hasExclusivePromo(cart.promoCodes)) {
             return;
         }
         autoApplyInProgress.current = true;
@@ -538,6 +497,7 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
                 console.log('[CART] Validation result for', promo.code, ':', result);
 
                 if (result.isValid && 'discount' in result) {
+                    const isExclusive = Boolean(promo.is_exclusive);
                     const newPromo: AppliedPromoCode = {
                         id: promo.id,
                         code: promo.code,
@@ -546,42 +506,21 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
                         is_bogo: promo.is_bogo ?? false,
                         percentage_off: promo.percentage_off ?? 0,
                         amount_off: promo.amount_off ?? 0,
-                        auto_apply: true
+                        auto_apply: true,
+                        is_exclusive: isExclusive,
                     };
 
                     setCart(prevCart => {
-                        // CRITICAL: Check latest state to prevent duplicates
-                        if (prevCart.promoCodes.some(p => p.id === promo.id)) {
-                            console.log('[CART] Promo already in latest state, skipping duplicate:', promo.code);
-                            return prevCart; // Return unchanged — no duplicate
+                        const resolution = resolvePromoStacking(prevCart.promoCodes, newPromo);
+                        if (!resolution.allowed) {
+                            return prevCart;
                         }
 
-                        // Recalculate all discounts sequentially
-                        const allPromoCodes = [...prevCart.promoCodes, newPromo];
-                        const subtotal = prevCart.items.reduce((sum, item) => sum + ((item.price - (item.discount || 0)) * item.quantity), 0);
-                        let remainingAmount = subtotal;
+                        const exclusiveActive = hasExclusivePromo(resolution.promoCodes);
+                        const currentSubtotal = computeCartSubtotal(prevCart.items, exclusiveActive);
+                        const finalPromos = recalculatePromoDiscounts(resolution.promoCodes, currentSubtotal);
 
-                        // First pass: Apply all fixed amount discounts
-                        const recalculatedPromos = allPromoCodes.map(p => {
-                            if (p.amount_off && p.amount_off > 0) {
-                                const discountValue = Math.min(p.amount_off, remainingAmount);
-                                remainingAmount -= discountValue;
-                                return { ...p, discount: discountValue };
-                            }
-                            return { ...p, discount: 0 };
-                        });
-
-                        // Second pass: Apply all percentage discounts on remaining amount
-                        const finalPromos = recalculatedPromos.map(p => {
-                            if (p.percentage_off && p.percentage_off > 0 && !p.amount_off) {
-                                const discountValue = remainingAmount * (p.percentage_off / 100);
-                                remainingAmount -= discountValue;
-                                return { ...p, discount: discountValue };
-                            }
-                            return p;
-                        });
-
-                        const totalDiscount = finalPromos.reduce((sum, p) => sum + p.discount, 0);
+                        const totalDiscount = finalPromos.reduce((sum, p) => sum + (p.discount || 0), 0);
                         const hasFreeShipping = finalPromos.some(p => p.free_shipping);
 
                         return {
@@ -595,7 +534,9 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
                     });
 
                     // Show toast for auto-applied discount
-                    if (result.discount > 0) {
+                    if (isExclusive) {
+                        toast.info(t('exclusivePromoAppliedMessage') || EXCLUSIVE_PROMO_MESSAGE, { duration: 4000 });
+                    } else if (result.discount > 0) {
                         toast.success(t('autoPromoApplied', { amount: result.discount }) || `Discount of ${result.discount} EGP applied automatically!`, { duration: 3000 });
                     }
                 }
@@ -615,30 +556,12 @@ export function CartProvider({ children }: Readonly<{ children: ReactNode }>) {
     };
 
     const getCartTotal = (shipping: number) => {
-        // Calculate subtotal directly from items (using effective price after product discount)
-        const subtotal = cart.items?.reduce((sum, item) => sum + ((item.price - (item.discount || 0)) * item.quantity), 0) || 0;
+        const exclusiveActive = hasExclusivePromo(cart.promoCodes);
+        const subtotal = computeCartSubtotal(cart.items || [], exclusiveActive);
+        const recalculated = recalculatePromoDiscounts(cart.promoCodes || [], subtotal);
+        const totalDiscount = recalculated.reduce((sum, p) => sum + (p.discount || 0), 0);
 
-        // Sequential discount calculation: first apply fixed amounts, then percentages on remaining
-        let remainingAmount = subtotal;
-
-        // First: Apply all fixed amount discounts (amount_off)
-        cart.promoCodes?.forEach(p => {
-            if (p.amount_off && p.amount_off > 0) {
-                const amountToDiscount = Math.min(p.amount_off, remainingAmount);
-                remainingAmount -= amountToDiscount;
-            }
-        });
-
-        // Then: Apply percentage discounts on the remaining amount
-        cart.promoCodes?.forEach(p => {
-            if (p.percentage_off && p.percentage_off > 0) {
-                const percentageDiscount = remainingAmount * (p.percentage_off / 100);
-                remainingAmount -= percentageDiscount;
-            }
-        });
-
-        // Add shipping
-        return Math.max(0, remainingAmount) + (shipping || 0);
+        return Math.max(0, subtotal - totalDiscount) + (shipping || 0);
     };
 
 

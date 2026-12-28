@@ -11,14 +11,23 @@ import { Spinner } from "../Spinner";
 export default function AddToCartButton({
     product,
     quantity,
-}: Readonly<{ product: ProductView | ProductDetailView, quantity: number }>) {
+    disabledOverride = false,
+    disabledLabel,
+}: Readonly<{
+    product: ProductView | ProductDetailView | any;
+    quantity: number;
+    disabledOverride?: boolean;
+    disabledLabel?: string;
+}>) {
     const [loading, setLoading] = useState(false);
     const { t } = useTranslation();
     const { addToCart } = useCart();
 
-    const isDisabled = product.stock === 0 || product.stock == null;
+    const isOutOfStock = product.stock === 0 || product.stock == null;
+    const isDisabled = disabledOverride || isOutOfStock;
 
     const handleClick = async () => {
+        if (isDisabled) return;
         try {
             setLoading(true);
             await addToCart(product, quantity);
@@ -32,13 +41,14 @@ export default function AddToCartButton({
     return (
         <button
             onClick={isDisabled ? undefined : handleClick}
-            disabled={loading || product.stock === 0}
+            disabled={loading || isDisabled}
             className={` w-full py-2.5 px-1 rounded-lg shadow-md flex items-center justify-center transition-colors duration-300 text-xs sm:text-sm font-semibold align-text-top
-      ${loading || isDisabled ? "bg-gray-400 text-gray-200" : " text-primary-900 border-1 border-primary-900 rounded-md"}
+      ${loading || isDisabled ? "bg-gray-400 text-gray-200 cursor-not-allowed" : " text-primary-900 border-1 border-primary-900 rounded-md cursor-pointer"}
       disabled:opacity-50`}
         >
             {loading ? <Spinner size="sm" color="text-white" /> :
-                isDisabled ? t("outOfStock") :
+                disabledOverride && disabledLabel ? disabledLabel :
+                isOutOfStock ? t("outOfStock") :
                     <span className="flex items-center">
                         <ShoppingCart className="sm:w-4 sm:h-4 w-3 h-3 mx-1 -mt-1" />
                         {t("addToCart")}

@@ -38,6 +38,48 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
     const bundleItemDiscounts: BundleItemDiscount[] = [];
     interface BundleMeta { name: string; slug: string; total_discount: number; item_count: number; product_ids?: number[]; }
     const bundleMetaList: BundleMeta[] = [];
+    // Track variant attribute/SKU snapshots to persist on store.order_items after insert
+    const itemSnapshots: { product_id: number; variant_id: number | null; sku_snapshot: string | null; variant_attributes_snapshot: any[] | null }[] = [];
+
+    // Helper: load authoritative variant & attribute snapshot from DB
+    const supabaseForVariants = await createSupabaseServerClient();
+    const { fetchProductVariantMetadata } = await import("@/lib/services/variantAttributeService");
+    const { formatAttributeSummary } = await import("@/lib/utils/variantCombinations");
+    const { EXCLUSIVE_PROMO_MESSAGE } = await import("@/lib/utils/promoCalculations");
+
+    // 1.5. Pre-check submitted promo codes from DB to enforce `is_exclusive` server-side
+    const submittedPromoIds = new Set<number>();
+    const submittedPromoCodes = new Set<string>();
+    if (data.promo_code_id) submittedPromoIds.add(Number(data.promo_code_id));
+    if (Array.isArray(data.applied_promo_codes)) {
+        for (const p of data.applied_promo_codes as any[]) {
+            if (p?.id) submittedPromoIds.add(Number(p.id));
+            if (p?.code) submittedPromoCodes.add(String(p.code).toUpperCase());
+        }
+    }
+
+    let dbSubmittedPromos: any[] = [];
+    if (submittedPromoIds.size > 0) {
+        const { data: promosById } = await supabaseForVariants
+            .schema('store')
+            .from('promo_codes')
+            .select('*')
+            .in('id', Array.from(submittedPromoIds));
+        if (promosById) dbSubmittedPromos = promosById;
+    } else if (submittedPromoCodes.size > 0) {
+        const { data: promosByCode } = await supabaseForVariants
+            .schema('store')
+            .from('promo_codes')
+            .select('*')
+            .in('code', Array.from(submittedPromoCodes));
+        if (promosByCode) dbSubmittedPromos = promosByCode;
+    }
+
+    const exclusivePromoFromDb = dbSubmittedPromos.find((p: any) => p.is_exclusive === true && p.is_active) || null;
+    const isExclusivePromoActive = Boolean(exclusivePromoFromDb);
+    if (isExclusivePromoActive && Array.isArray(data.applied_promo_codes) && data.applied_promo_codes.length > 1) {
+        return { error: EXCLUSIVE_PROMO_MESSAGE };
+    }
 
     // Map items to Verified Order Items with DB prices
     for (const item of items) {
@@ -67,8 +109,11 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
                     sumOriginal += price * (bi.quantity || 1);
                 }
 
-                const bundleFinalUnitPrice = item.price > 0 ? item.price : (dbProduct.discount ? dbProduct.price - dbProduct.discount : dbProduct.price);
-                const bundleDiscountPerUnit = Math.max(0, sumOriginal - bundleFinalUnitPrice);
+                // When an exclusive promo code is active, strip bundle discounts so only the exclusive promo applies
+                const bundleFinalUnitPrice = isExclusivePromoActive
+                    ? sumOriginal
+                    : (item.price > 0 ? item.price : (dbProduct.discount ? dbProduct.price - dbProduct.discount : dbProduct.price));
+                const bundleDiscountPerUnit = isExclusivePromoActive ? 0 : Math.max(0, sumOriginal - bundleFinalUnitPrice);
                 const priceRatio = sumOriginal > 0 ? (bundleFinalUnitPrice / sumOriginal) : 1;
 
                 // Subtotal is determined directly by the bundle final price
@@ -182,8 +227,10 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
                     .limit(1)
                     .single();
 
-                const fallbackPrice = item.price || dbProduct.price || 0;
-                const fallbackDiscount = dbProduct.discount || 0;
+                const fallbackPrice = isExclusivePromoActive
+                    ? (dbProduct.price || item.price || 0)
+                    : (item.price || dbProduct.price || 0);
+                const fallbackDiscount = isExclusivePromoActive ? 0 : (dbProduct.discount || 0);
                 const fallbackEffectivePrice = Math.max(0, fallbackPrice - fallbackDiscount);
                 const fallbackProductId = fallbackProd?.id || dbProduct.id || dbProduct.product_id;
 
@@ -198,21 +245,78 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
                 });
             }
         } else {
-            // Use price from DB. Apply product-level discount if present.
+            // Regular / Variant product — validate variant combination server-side!
+            const resolvedProductId = dbProduct.product_id || dbProduct.id;
+            const requestedVariantId = item.variant_id && item.variant_id > 0 ? Number(item.variant_id) : null;
+
+            let unitPrice = dbProduct.price;
+            let productDiscount = dbProduct.discount || 0;
+            let skuSnapshot: string | null = item.sku || null;
+            let attrSnapshot: any[] | null = item.variant_attributes ? [...item.variant_attributes] : null;
+
+            // Check if this product has variants configured
+            const { data: productVariants } = await supabaseForVariants
+                .schema('store')
+                .from('product_variants')
+                .select('*')
+                .eq('product_id', resolvedProductId);
+
+            if (productVariants && productVariants.length > 0) {
+                if (!requestedVariantId) {
+                    return { error: `Please select all required options for "${item.name || dbProduct.name}".` };
+                }
+
+                const matchedVariant = productVariants.find((v: any) => Number(v.id) === requestedVariantId);
+                if (!matchedVariant) {
+                    return { error: `Selected variant for "${item.name || dbProduct.name}" is no longer valid.` };
+                }
+                if (matchedVariant.is_visible === false || matchedVariant.is_available === false) {
+                    return { error: `Selected option for "${item.name || dbProduct.name}" is currently unavailable.` };
+                }
+                if ((matchedVariant.stock ?? 0) < item.quantity) {
+                    return { error: `Insufficient stock for "${matchedVariant.name_en || item.name}". Only ${matchedVariant.stock ?? 0} left.` };
+                }
+
+                // Authoritative DB variant pricing & discount
+                unitPrice = Number(matchedVariant.price ?? unitPrice);
+                productDiscount = Number(matchedVariant.discount ?? 0);
+                skuSnapshot = matchedVariant.sku || skuSnapshot;
+
+                const { variantValuesMap } = await fetchProductVariantMetadata(
+                    supabaseForVariants,
+                    resolvedProductId,
+                    [matchedVariant.id]
+                );
+                if (variantValuesMap[matchedVariant.id]?.length > 0) {
+                    attrSnapshot = variantValuesMap[matchedVariant.id];
+                }
+            }
+
             // Convention (matching bundle items): unit_price = effective (post-discount) price,
             // discount = per-unit discount. DB view computes original = unit_price + discount.
-            const unitPrice = dbProduct.price;
-            const productDiscount = dbProduct.discount || 0;
+            // When an exclusive promo code is active, product-level discounts are stripped.
+            if (isExclusivePromoActive) {
+                productDiscount = 0;
+            }
             const effectivePrice = Math.max(0, unitPrice - productDiscount);
             calculatedSubtotal += effectivePrice * item.quantity;
 
             verifiedItems.push({
-                product_id: dbProduct.id || dbProduct.product_id,
-                variant_id: item.variant_id || null,
+                product_id: resolvedProductId,
+                variant_id: requestedVariantId,
                 quantity: item.quantity,
                 unit_price: effectivePrice,  // Store effective (discounted) price
                 discount: productDiscount     // Store discount separately
             });
+
+            if (requestedVariantId && (skuSnapshot || (attrSnapshot && attrSnapshot.length > 0))) {
+                itemSnapshots.push({
+                    product_id: resolvedProductId,
+                    variant_id: requestedVariantId,
+                    sku_snapshot: skuSnapshot,
+                    variant_attributes_snapshot: attrSnapshot,
+                });
+            }
         }
     }
 
@@ -222,10 +326,33 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
     let verifiedPromoCodeId = null;
     let appliedPromoCodeName = null;
 
-    console.log(`[createOrder] Checking promo: promo_code_id=${data.promo_code_id}, client_discount=${data.discount_total}, applied_promo_codes=${JSON.stringify(data.applied_promo_codes)}`);
+    console.log(`[createOrder] Checking promo: promo_code_id=${data.promo_code_id}, client_discount=${data.discount_total}, applied_promo_codes=${JSON.stringify(data.applied_promo_codes)}, exclusive=${isExclusivePromoActive}`);
 
-    // If we have applied_promo_codes array, use that for discount calculation
-    if (data.applied_promo_codes && Array.isArray(data.applied_promo_codes) && data.applied_promo_codes.length > 0) {
+    let sanitizedAppliedPromoCodes: any[] | null = (data.applied_promo_codes as any[]) || null;
+
+    if (exclusivePromoFromDb) {
+        // Server-side authoritative validation & discount calculation for Exclusive Promo Code
+        const validationItems = items.map(i => ({ slug: i.slug, quantity: i.quantity }));
+        const customerId = data.customer_id ?? undefined;
+        const validationResult = await new ValidatePromoCode().execute(exclusivePromoFromDb.code, validationItems, customerId);
+
+        if (!validationResult.isValid || !('discount' in validationResult)) {
+            return { error: ('error' in validationResult && validationResult.error) || 'Exclusive promo code is not valid for this order.' };
+        }
+
+        calculatedDiscount = Math.min(calculatedSubtotal, validationResult.discount ?? 0);
+        freeShipping = Boolean(exclusivePromoFromDb.free_shipping);
+        verifiedPromoCodeId = exclusivePromoFromDb.id;
+        appliedPromoCodeName = exclusivePromoFromDb.code;
+        sanitizedAppliedPromoCodes = [{
+            id: exclusivePromoFromDb.id,
+            code: exclusivePromoFromDb.code,
+            discount: calculatedDiscount,
+            auto_apply: Boolean(exclusivePromoFromDb.auto_apply),
+            free_shipping: freeShipping,
+            is_exclusive: true,
+        }];
+    } else if (data.applied_promo_codes && Array.isArray(data.applied_promo_codes) && data.applied_promo_codes.length > 0) {
         // Sum discounts from all applied promo codes
         calculatedDiscount = data.applied_promo_codes.reduce((sum: number, p: any) => sum + (p.discount || 0), 0);
         freeShipping = data.applied_promo_codes.some((p: any) => p.free_shipping === true);
@@ -287,7 +414,7 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
     console.log(`[createOrder] Free shipping check - freeShipping from promo_code_id: ${freeShipping}, from applied_promo_codes: ${hasFreeShippingFromAppliedPromos}, client shipping_total: ${data.shipping_total}`);
 
     // Check if free shipping applies
-    const hasFreeShipping = freeShipping || hasFreeShippingFromAppliedPromos;
+    const hasFreeShipping = freeShipping || (!isExclusivePromoActive && hasFreeShippingFromAppliedPromos);
 
     if (hasFreeShipping) {
         calculatedShipping = 0;
@@ -331,7 +458,8 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
         grand_total: calculatedGrandTotal,    // Recalculated
         sessionId: isAdmin ? null : user,
         items: verifiedItems,
-        promo_code_id: verifiedPromoCodeId || data.promo_code_id
+        promo_code_id: verifiedPromoCodeId || data.promo_code_id,
+        applied_promo_codes: sanitizedAppliedPromoCodes
     };
 
     let cookie = await cookies();
@@ -358,7 +486,7 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
                     discount_total: calculatedDiscount,
                     grand_total: calculatedGrandTotal,
                     shipping_total: calculatedShipping,
-                    applied_promo_codes: data.applied_promo_codes || null,
+                    applied_promo_codes: sanitizedAppliedPromoCodes || null,
                     note: finalNote || null
                 })
                 .eq('id', createdOrder.order_id);
@@ -370,8 +498,8 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
             }
         }
 
-        // Update per-item discount in order_items for bundle items
-        if (bundleItemDiscounts.length > 0) {
+        // Update per-item discount in order_items for bundle items & persist variant attribute/SKU snapshots
+        if (bundleItemDiscounts.length > 0 || itemSnapshots.length > 0) {
             // Fetch the inserted order_items to get their IDs
             const { data: insertedItems } = await supabase.schema('store')
                 .from('order_items')
@@ -393,7 +521,26 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
                             .eq('id', matchedItem.id);
                     }
                 }
-                console.log(`[createOrder] Updated bundle item discounts for order ${createdOrder.order_id}`);
+
+                // Persist variant_attributes_snapshot & sku_snapshot (graceful if migration not yet run)
+                for (const snap of itemSnapshots) {
+                    const matchedItem = insertedItems.find(
+                        it => Number(it.product_id) === Number(snap.product_id) && Number(it.variant_id) === Number(snap.variant_id)
+                    );
+                    if (matchedItem) {
+                        const { error: snapErr } = await supabase.schema('store')
+                            .from('order_items')
+                            .update({
+                                sku_snapshot: snap.sku_snapshot,
+                                variant_attributes_snapshot: snap.variant_attributes_snapshot,
+                            })
+                            .eq('id', matchedItem.id);
+                        if (snapErr) {
+                            console.warn(`[createOrder] Snapshot update skipped (run migration if needed):`, snapErr.message);
+                        }
+                    }
+                }
+                console.log(`[createOrder] Updated bundle discounts / variant snapshots for order ${createdOrder.order_id}`);
             }
         }
 
@@ -499,14 +646,18 @@ export async function createOrder(data: Partial<Order>, isAdmin: boolean, items:
                     bundleSubItems: subItems.length > 0 ? subItems : undefined,
                 };
             }
-            // For regular products: include variant name if it was stored in the product name
-            // The product name in the cart for variant products may already include the variant
-            // (e.g. set during product-detail selection). We pass it as-is.
+            // For regular products: include formatted attribute combination & SKU if present
+            const attrLabel = item.variant_attributes && item.variant_attributes.length > 0
+                ? formatAttributeSummary(item.variant_attributes, 'ar')
+                : (item.variant_label || undefined);
+            const displayItemName = attrLabel
+                ? `${item.name} (${attrLabel}${item.sku ? ` | SKU: ${item.sku}` : ''})`
+                : item.name;
             return {
-                name: item.name,
+                name: displayItemName,
                 quantity: item.quantity,
                 price: item.price - (item.discount || 0),
-                variantName: item.variant_id ? (item.name || undefined) : undefined,
+                variantName: item.variant_id ? (attrLabel || item.name || undefined) : undefined,
             };
         });
 

@@ -2,10 +2,16 @@
 import { useCart } from "@/ui/providers/CartProvider";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Tag, Sparkles, Gift } from "lucide-react";
+import { ArrowLeft, Tag, Sparkles, Gift, Lock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Governorate } from "@/domain/entities/database/governorate";
 import Image from "next/image";
+import {
+    EXCLUSIVE_PROMO_MESSAGE,
+    computeCartSubtotal,
+    hasExclusivePromo,
+    recalculatePromoDiscounts,
+} from "@/lib/utils/promoCalculations";
 
 interface PotentialPromo {
     id: number;
@@ -20,10 +26,12 @@ export function CheckoutCart({ selectedGovernorate, onPurchase, customerId }: {
     onPurchase: () => void,
     customerId?: number,
 }) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
+    const isAr = i18n.language === 'ar';
     const { cart, getCartTotal, applyPromoCode, removePromoCode, applyAutoPromoCodes } = useCart()
     const [promoCode, setPromoCode] = useState<string>('');
     const products = cart.items;
+    const isExclusiveActive = hasExclusivePromo(cart.promoCodes);
     const [autoApplied, setAutoApplied] = useState(false);
     const [potentialPromos, setPotentialPromos] = useState<PotentialPromo[]>([]);
 
@@ -100,7 +108,10 @@ export function CheckoutCart({ selectedGovernorate, onPurchase, customerId }: {
                                 }
                             }
 
-                            const hasDiscount = !!(item.original_price && item.original_price > item.price);
+                            const hasDiscount = !isExclusiveActive && !!(item.original_price && item.original_price > item.price);
+                            const bundleDisplayPrice = isExclusiveActive && item.original_price && item.original_price > item.price
+                                ? item.original_price
+                                : (item.price ?? 0);
 
                             return (
                                 <div key={item.slug} className={`py-3 ${isBundle ? 'border border-emerald-100 rounded-xl p-3 bg-emerald-50/40' : 'flex gap-4 py-2'}`}>
@@ -129,10 +140,10 @@ export function CheckoutCart({ selectedGovernorate, onPurchase, customerId }: {
                                                             Bundle
                                                         </span>
                                                     </div>
-                                                    {/* Price */}
+                                                     {/* Price */}
                                                     <div className="mt-1 flex items-center gap-2">
                                                         <span className="text-sm font-semibold text-primary-600">
-                                                            {t("{{price, currency}}", { price: (item.price ?? 0) * (item.quantity ?? 1) })}
+                                                            {t("{{price, currency}}", { price: bundleDisplayPrice * (item.quantity ?? 1) })}
                                                         </span>
                                                         {hasDiscount && (
                                                             <span className="text-xs text-gray-400 line-through">
@@ -175,8 +186,27 @@ export function CheckoutCart({ selectedGovernorate, onPurchase, customerId }: {
                                             </div>
                                             <div className="flex-1 min-w-0 flex flex-col justify-center">
                                                 <p className="text-sm font-medium text-gray-900 line-clamp-2 leading-snug">{item.name}</p>
+                                                {((item.variant_attributes && item.variant_attributes.length > 0) || item.sku) && (
+                                                    <div className="flex flex-wrap gap-1 mt-1">
+                                                        {(item.variant_attributes || []).map((av: any) => (
+                                                            <span
+                                                                key={`${av.attribute_id}-${av.value_id}`}
+                                                                className="text-[10px] px-1.5 py-0.5 rounded bg-primary-50 text-primary-800 border border-primary-100"
+                                                            >
+                                                                {isAr
+                                                                    ? `${av.attribute_name_ar || av.attribute_name_en}: ${av.value_ar || av.value_en}`
+                                                                    : `${av.attribute_name_en}: ${av.value_en}`}
+                                                            </span>
+                                                        ))}
+                                                        {item.sku && (
+                                                            <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-gray-100 text-gray-500">
+                                                                SKU: {item.sku}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
                                                 <div className="mt-1">
-                                                    {item.original_price || (item.discount && item.discount > 0) ? (
+                                                    {!isExclusiveActive && (item.original_price || (item.discount && item.discount > 0)) ? (
                                                         <div className="flex items-center gap-2">
                                                             <span className="text-sm font-semibold text-primary-600">
                                                                 {t("{{price, currency}}", { price: ((item.price ?? 0) - (item.discount ?? 0)) * (item.quantity ?? 1) })}
@@ -252,8 +282,18 @@ export function CheckoutCart({ selectedGovernorate, onPurchase, customerId }: {
                         </div>
                     )}
 
-                    {/* Potential Discounts Banner */}
-                    {potentialPromos.length > 0 && (
+                    {/* Exclusive Promo Code Notice */}
+                    {isExclusiveActive && (
+                        <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 flex items-start gap-2.5 text-xs text-indigo-900">
+                            <Lock className="w-4 h-4 text-indigo-600 flex-shrink-0 mt-0.5" />
+                            <p className="font-medium leading-relaxed">
+                                {t('exclusivePromoAppliedMessage') || EXCLUSIVE_PROMO_MESSAGE}
+                            </p>
+                        </div>
+                    )}
+
+                    {/* Potential Discounts Banner (hidden when an exclusive promo is active) */}
+                    {!isExclusiveActive && potentialPromos.length > 0 && (
                         <div className="space-y-2">
                             {[...potentialPromos].sort((a, b) => a.min_order_amount - b.min_order_amount).map((promo) => {
                                 const remaining = promo.min_order_amount - cart.netTotal;
@@ -319,40 +359,18 @@ export function CheckoutCart({ selectedGovernorate, onPurchase, customerId }: {
                 {/* Totals */}
                 {(() => {
                     // Original subtotal (sum of original prices before ALL discounts)
-                    const originalSubtotal = cart.items.reduce((sum, item) => {
-                        const origPrice = item.original_price && item.original_price > item.price ? item.original_price : item.price;
-                        return sum + (origPrice * item.quantity);
-                    }, 0);
+                    const originalSubtotal = computeCartSubtotal(cart.items, true);
 
-                    // Final subtotal after bundle prices
-                    const itemsSubtotal = cart.items.reduce((sum, item) => {
-                        return sum + (item.price * item.quantity);
-                    }, 0);
+                    // Effective subtotal before promo codes (original prices if exclusive promo is active)
+                    const itemsSubtotal = computeCartSubtotal(cart.items, isExclusiveActive);
 
-                    const totalBundleDiscount = Math.max(0, originalSubtotal - itemsSubtotal);
+                    const totalBundleDiscount = isExclusiveActive ? 0 : Math.max(0, originalSubtotal - itemsSubtotal);
 
                     // Calculate promo code discount sequentially
-                    let remainingForPromo = itemsSubtotal;
-                    let promoDiscountTotal = 0;
+                    const recalculatedPromos = recalculatePromoDiscounts(cart.promoCodes || [], itemsSubtotal);
+                    const promoDiscountTotal = recalculatedPromos.reduce((sum, p) => sum + (p.discount || 0), 0);
 
-                    if (cart.promoCodes && cart.promoCodes.length > 0) {
-                        cart.promoCodes.forEach(p => {
-                            if (p.amount_off && p.amount_off > 0) {
-                                const amt = Math.min(p.amount_off, remainingForPromo);
-                                promoDiscountTotal += amt;
-                                remainingForPromo -= amt;
-                            }
-                        });
-                        cart.promoCodes.forEach(p => {
-                            if (p.percentage_off && p.percentage_off > 0) {
-                                const pct = remainingForPromo * (p.percentage_off / 100);
-                                promoDiscountTotal += pct;
-                                remainingForPromo -= pct;
-                            }
-                        });
-                    }
-
-                    // Combined discount = bundle + promo
+                    // Combined discount = bundle/product discount (0 if exclusive) + promo
                     const combinedDiscount = totalBundleDiscount + promoDiscountTotal;
 
                     const shippingFees = cart.free_shipping || cart.isAdmin ? 0 : (selectedGovernorate?.fees ?? 0);

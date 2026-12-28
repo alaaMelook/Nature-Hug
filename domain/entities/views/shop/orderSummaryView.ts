@@ -1,3 +1,5 @@
+import type { VariantAttributeAssignment } from "../../database/variantAttribute";
+
 export interface OrderSummaryView {
     order_id: number;
     created_at: string;
@@ -20,6 +22,8 @@ export interface OrderSummaryView {
 }
 
 export interface OrderSummaryItems {
+    product_id?: number;
+    variant_id?: number | null;
     name_en: string;
     name_ar: string;
     quantity: number;
@@ -28,6 +32,8 @@ export interface OrderSummaryItems {
     price: number;
     /** Per-unit bundle discount for this item (from order_items.discount) */
     discount_per_unit?: number;
+    sku?: string | null;
+    variant_attributes?: VariantAttributeAssignment[] | null;
 }
 
 export interface BundleOrderMeta {

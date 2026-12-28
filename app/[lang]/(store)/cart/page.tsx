@@ -9,6 +9,11 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { useState } from "react";
 import { Spinner } from "@/ui/components/Spinner";
+import {
+    EXCLUSIVE_PROMO_MESSAGE,
+    computeCartSubtotal,
+    hasExclusivePromo,
+} from "@/lib/utils/promoCalculations";
 
 export default function CartPage() {
     const router = useRouter();
@@ -16,6 +21,7 @@ export default function CartPage() {
     const { cart, removeFromCart, clearCart, updateQuantity } = useCart();
 
     const products = cart.items;
+    const isExclusiveActive = hasExclusivePromo(cart.promoCodes);
 
 
 
@@ -76,9 +82,14 @@ export default function CartPage() {
                             <div className="flex justify-between items-center text-slate-700 mb-4">
                                 <span className="text-lg">{t("subtotal")}</span>
                                 <span className="text-lg font-semibold text-slate-900">
-                                    {t("{{price, currency}}", { price: cart.items.reduce((sum, item) => sum + (((item.price || 0) - (item.discount || 0)) * item.quantity), 0) })}
+                                    {t("{{price, currency}}", { price: computeCartSubtotal(cart.items, isExclusiveActive) })}
                                 </span>
                             </div>
+                            {isExclusiveActive && (
+                                <div className="mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 font-medium">
+                                    {t("exclusivePromoAppliedMessage") || EXCLUSIVE_PROMO_MESSAGE}
+                                </div>
+                            )}
                             <p className="text-sm text-slate-500 mb-6 flex">{t("checkoutInfo")}</p>
                             <button
                                 className=" w-full cursor-pointer py-4 bg-primary-800 text-primary-50 font-bold rounded-full text-lg shadow-lg hover:bg-primary-50 hover:text-primary-700 transition-colors duration-300"
@@ -105,6 +116,8 @@ export default function CartPage() {
 }
 
 function CartItemRow({ item, updateQuantity, removeFromCart, t }: { item: any, updateQuantity: any, removeFromCart: any, t: any }) {
+    const { i18n } = useTranslation();
+    const isAr = i18n.language === 'ar';
     const [updating, setUpdating] = useState(false);
 
     const handleUpdate = async (newQty: number) => {
@@ -155,6 +168,27 @@ function CartItemRow({ item, updateQuantity, removeFromCart, t }: { item: any, u
                                         </span>
                                     )}
                                 </div>
+
+                                {/* Multi-attribute selection badges for regular variant products */}
+                                {!isBundle && ((item.variant_attributes && item.variant_attributes.length > 0) || item.sku) && (
+                                    <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                                        {(item.variant_attributes || []).map((av: any) => (
+                                            <span
+                                                key={`${av.attribute_id}-${av.value_id}`}
+                                                className="px-2 py-0.5 text-[11px] font-medium bg-primary-50 text-primary-800 border border-primary-100 rounded-full"
+                                            >
+                                                {isAr
+                                                    ? `${av.attribute_name_ar || av.attribute_name_en}: ${av.value_ar || av.value_en}`
+                                                    : `${av.attribute_name_en}: ${av.value_en}`}
+                                            </span>
+                                        ))}
+                                        {item.sku && (
+                                            <span className="px-1.5 py-0.5 text-[10px] font-mono bg-gray-100 text-gray-500 rounded">
+                                                SKU: {item.sku}
+                                            </span>
+                                        )}
+                                    </div>
+                                )}
 
                                 {(() => {
                                     let variantsList: { name: string; price?: number }[] = [];

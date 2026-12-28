@@ -256,11 +256,22 @@ export class IProductServerRepository implements ProductRepository {
             throw { code: 'NOT_FOUND', message: `Product not found: ${slug}` };
         }
 
-        // 3. Get variants for main product
+        // 3. Get variants for main product (select * gracefully handles pre/post migration columns)
         const { data: variants } = await supabase.schema('store')
             .from('product_variants')
-            .select('id, name_en, name_ar, price, stock, slug, type_en, type_ar')
-            .eq('product_id', productId);
+            .select('*')
+            .eq('product_id', productId)
+            .order('id', { ascending: true });
+
+        // 3b. Enrich variants with multi-attribute metadata (safe fallback if migration not yet run)
+        const { fetchProductVariantMetadata } = await import("@/lib/services/variantAttributeService");
+        const { buildProductAttributeGroups } = await import("@/lib/utils/variantCombinations");
+        const variantIds = (variants || []).map((v: any) => v.id);
+        const { assignedAttributes, variantValuesMap } = await fetchProductVariantMetadata(
+            supabase,
+            productId,
+            variantIds
+        );
 
         // 4. Get reviews
         let { data: reviews, error: revErr } = await supabase.schema('store')
@@ -315,6 +326,32 @@ export class IProductServerRepository implements ProductRepository {
         // Build the variant source (either the variant or the main product)
         const source = product._variant || product;
 
+        const mappedVariants = (variants || []).map((v: any) => ({
+            id: v.id,
+            name: isAr ? (v.name_ar || v.name_en || '') : (v.name_en || v.name_ar || ''),
+            name_en: v.name_en || '',
+            name_ar: v.name_ar || '',
+            description: isAr ? (v.description_ar || null) : (v.description_en || null),
+            price: v.price || 0,
+            stock: v.stock || 0,
+            discount: v.discount || 0,
+            slug: v.slug || '',
+            type: isAr ? (v.type_ar || v.type_en || '') : (v.type_en || v.type_ar || ''),
+            sku: v.sku || null,
+            image: v.image || null,
+            gallery: Array.isArray(v.gallery) ? v.gallery : [],
+            is_available: v.is_available !== false,
+            is_visible: v.is_visible !== false,
+            combination_key: v.combination_key || null,
+            attribute_values: variantValuesMap[v.id] || [],
+        }));
+
+        const attributeGroups = buildProductAttributeGroups(
+            assignedAttributes,
+            mappedVariants,
+            this.lang
+        );
+
         const result: ProductDetailView = {
             product_id: productId,
             variant_id: variantId || undefined,
@@ -335,14 +372,8 @@ export class IProductServerRepository implements ProductRepository {
             faq: isAr ? (product.faq_ar || {}) : (product.faq_en || {}),
             created_at: source.created_at || product.created_at,
             gallery: source.gallery || product.gallery || [],
-            variants: (variants || []).map((v: any) => ({
-                id: v.id,
-                name: isAr ? (v.name_ar || '') : (v.name_en || ''),
-                price: v.price || 0,
-                stock: v.stock || 0,
-                slug: v.slug || '',
-                type: isAr ? (v.type_ar || '') : (v.type_en || ''),
-            })),
+            attributes: attributeGroups,
+            variants: mappedVariants,
             reviews: (reviews || []).map((r: any) => {
                 const isAnon = r.is_anonymous || r.comment?.startsWith('[ANONYMOUS]');
                 const cleanComment = r.comment ? r.comment.replace(/^\[ANONYMOUS\]\s*/, '') : '';

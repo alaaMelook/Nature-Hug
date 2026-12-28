@@ -240,6 +240,25 @@ export default function OrderDetailScreen({ order, fromCheckout }: {
                                                         <h4 className="text-base sm:text-lg font-semibold text-gray-900 truncate mb-1">
                                                             {itemName}
                                                         </h4>
+                                                        {((it.variant_attributes && it.variant_attributes.length > 0) || it.sku) && (
+                                                            <div className="flex flex-wrap gap-1.5 mb-1.5">
+                                                                {(it.variant_attributes || []).map((av: any) => (
+                                                                    <span
+                                                                        key={`${av.attribute_id}-${av.value_id}`}
+                                                                        className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 font-medium"
+                                                                    >
+                                                                        {i18n.language === 'ar'
+                                                                            ? `${av.attribute_name_ar || av.attribute_name_en}: ${av.value_ar || av.value_en}`
+                                                                            : `${av.attribute_name_en}: ${av.value_en}`}
+                                                                    </span>
+                                                                ))}
+                                                                {it.sku && (
+                                                                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">
+                                                                        SKU: {it.sku}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        )}
                                                         <div className="flex items-center gap-2 flex-wrap">
                                                             <span className="text-amber-800 font-bold text-base sm:text-lg">
                                                                 {t('{{price, currency}}', { price: it.price })}
@@ -423,6 +442,25 @@ export default function OrderDetailScreen({ order, fromCheckout }: {
                                                             <h4 className="text-base sm:text-lg font-semibold text-gray-900 truncate mb-1">
                                                                 {itemName}
                                                             </h4>
+                                                            {((it.variant_attributes && it.variant_attributes.length > 0) || it.sku) && (
+                                                                <div className="flex flex-wrap gap-1.5 mb-1.5">
+                                                                    {(it.variant_attributes || []).map((av: any) => (
+                                                                        <span
+                                                                            key={`${av.attribute_id}-${av.value_id}`}
+                                                                            className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 font-medium"
+                                                                        >
+                                                                            {i18n.language === 'ar'
+                                                                                ? `${av.attribute_name_ar || av.attribute_name_en}: ${av.value_ar || av.value_en}`
+                                                                                : `${av.attribute_name_en}: ${av.value_en}`}
+                                                                        </span>
+                                                                    ))}
+                                                                    {it.sku && (
+                                                                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">
+                                                                            SKU: {it.sku}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            )}
                                                             <div className="flex items-center gap-2 flex-wrap">
                                                                 <span className="text-amber-800 font-bold text-base sm:text-lg">
                                                                     {t('{{price, currency}}', { price: it.price })}

@@ -1,3 +1,5 @@
+import type { VariantAttributeAssignment } from "../../database/variantAttribute";
+
 export interface ProductView {
     id: number;
     variant_id: number;
@@ -21,4 +23,10 @@ export interface ProductView {
 export interface CartItem extends ProductView {
     quantity: number;
     selected_variants?: any;
+    /** Selected SKU for variant combinations */
+    sku?: string | null;
+    /** Selected multi-attribute values for regular products */
+    variant_attributes?: VariantAttributeAssignment[] | null;
+    /** Pre-formatted combination label (e.g., "Lavender / 100ml") */
+    variant_label?: string | null;
 }

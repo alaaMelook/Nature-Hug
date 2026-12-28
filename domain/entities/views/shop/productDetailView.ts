@@ -1,6 +1,10 @@
 // src/domain/entities/views/ProductDetailView.ts
 
 import { FAQs } from "../../database/faq";
+import type {
+    ProductAttributeGroupView,
+    VariantAttributeAssignment,
+} from "../../database/variantAttribute";
 
 export interface ProductDetailView {
 
@@ -23,6 +27,8 @@ export interface ProductDetailView {
     created_at: string;
     gallery: string[];
 
+    /** Multi-attribute definitions applicable to this product */
+    attributes?: ProductAttributeGroupView[];
     variants: ProductVariantView[];
 
 
@@ -61,8 +67,19 @@ export interface ProductMaterialView {
 export interface ProductVariantView {
     id: number;
     name: string;
+    name_en?: string;
+    name_ar?: string;
+    description?: string | null;
     price: number;
     stock: number;
+    discount?: number | null;
     slug: string;
     type: string;
+    sku?: string | null;
+    image?: string | null;
+    gallery?: string[];
+    is_available?: boolean;
+    is_visible?: boolean;
+    combination_key?: string | null;
+    attribute_values?: VariantAttributeAssignment[];
 }

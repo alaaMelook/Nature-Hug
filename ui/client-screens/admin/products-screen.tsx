@@ -645,12 +645,30 @@ export function ProductsScreen({ products, materials }: { products: ProductAdmin
 
                                                             {/* Variant Info */}
                                                             <div className="flex-1 min-w-0 mx-4">
-                                                                <span className="text-sm font-medium text-gray-700">{i18n.language === "ar" ? variant.name_ar : variant.name_en}</span>
-                                                                {variant.type_en && (
-                                                                    <span className="ml-2 text-[10px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">
-                                                                        {i18n.language === 'ar' ? variant.type_ar : variant.type_en}
-                                                                    </span>
-                                                                )}
+                                                                <div className="flex items-center flex-wrap gap-1.5">
+                                                                    <span className="text-sm font-medium text-gray-700">{i18n.language === "ar" ? variant.name_ar : variant.name_en}</span>
+                                                                    {(variant.attribute_values && variant.attribute_values.length > 0) ? (
+                                                                        variant.attribute_values.map((av) => (
+                                                                            <span key={`${av.attribute_id}-${av.value_id}`} className="text-[10px] text-indigo-700 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded">
+                                                                                {i18n.language === 'ar' ? `${av.attribute_name_ar || av.attribute_name_en}: ${av.value_ar || av.value_en}` : `${av.attribute_name_en}: ${av.value_en}`}
+                                                                            </span>
+                                                                        ))
+                                                                    ) : variant.type_en ? (
+                                                                        <span className="text-[10px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">
+                                                                            {i18n.language === 'ar' ? variant.type_ar : variant.type_en}
+                                                                        </span>
+                                                                    ) : null}
+                                                                    {variant.sku && (
+                                                                        <span className="text-[10px] font-mono text-gray-500 bg-gray-50 border border-gray-200 px-1.5 py-0.5 rounded">
+                                                                            SKU: {variant.sku}
+                                                                        </span>
+                                                                    )}
+                                                                    {variant.is_available === false && (
+                                                                        <span className="text-[10px] font-semibold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded">
+                                                                            {i18n.language === 'ar' ? 'غير متاح' : 'Unavailable'}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
                                                             </div>
 
                                                             {/* Category spacer */}
@@ -876,11 +894,27 @@ export function ProductsScreen({ products, materials }: { products: ProductAdmin
                                                                 )}
                                                             </div>
                                                             <div className="flex-1 min-w-0">
-                                                                <div className="flex items-center gap-2">
+                                                                <div className="flex items-center flex-wrap gap-1.5">
                                                                     <p className="text-xs font-semibold text-gray-700 truncate">{i18n.language === "ar" ? variant.name_ar : variant.name_en}</p>
-                                                                    {variant.type_en && (
+                                                                    {(variant.attribute_values && variant.attribute_values.length > 0) ? (
+                                                                        variant.attribute_values.map((av) => (
+                                                                            <span key={`${av.attribute_id}-${av.value_id}`} className="text-[10px] text-indigo-700 bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 rounded">
+                                                                                {i18n.language === 'ar' ? (av.value_ar || av.value_en) : av.value_en}
+                                                                            </span>
+                                                                        ))
+                                                                    ) : variant.type_en ? (
                                                                         <span className="text-[10px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">
                                                                             {i18n.language === 'ar' ? variant.type_ar : variant.type_en}
+                                                                        </span>
+                                                                    ) : null}
+                                                                    {variant.sku && (
+                                                                        <span className="text-[9px] font-mono text-gray-500 bg-gray-50 border px-1 rounded">
+                                                                            {variant.sku}
+                                                                        </span>
+                                                                    )}
+                                                                    {variant.is_available === false && (
+                                                                        <span className="text-[9px] font-semibold text-red-700 bg-red-50 border border-red-200 px-1 rounded">
+                                                                            {i18n.language === 'ar' ? 'غير متاح' : 'Unavailable'}
                                                                         </span>
                                                                     )}
                                                                 </div>

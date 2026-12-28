@@ -454,20 +454,24 @@ export class ICustomerServerRepository implements CustomerRepository {
 
         if (!orderData) return null as any;
 
-        // Fetch the note field and per-item discounts from the orders table (not in order_summary view)
+        // Fetch the note field and per-item discounts + attribute/SKU snapshots from order_items
         const [orderRowResult, itemsResult] = await Promise.all([
             supabase.schema('store').from('orders').select('note').eq('id', orderId).maybeSingle(),
-            supabase.schema('store').from('order_items').select('product_id, variant_id, discount').eq('order_id', orderId)
+            supabase.schema('store').from('order_items').select('*').eq('order_id', orderId).order('id', { ascending: true })
         ]);
 
-        // Merge per-item bundle discount into order_items
+        // Merge per-item bundle discount, variant_id, SKU, and variant_attributes snapshot into order_items
         if (itemsResult.data && itemsResult.data.length > 0) {
             orderData.order_items = (orderData.order_items || []).map((it: any, idx: number) => {
-                // Try to match by position (same insert order), fallback to first with discount
+                // Match by position (same insert order)
                 const dbItem = itemsResult.data![idx];
                 return {
                     ...it,
-                    discount_per_unit: dbItem?.discount > 0 ? dbItem.discount : undefined
+                    product_id: it.product_id ?? dbItem?.product_id,
+                    variant_id: it.variant_id ?? dbItem?.variant_id ?? null,
+                    discount_per_unit: dbItem?.discount > 0 ? dbItem.discount : it.discount_per_unit,
+                    sku: it.sku ?? dbItem?.sku_snapshot ?? null,
+                    variant_attributes: it.variant_attributes ?? dbItem?.variant_attributes_snapshot ?? null,
                 };
             });
         }

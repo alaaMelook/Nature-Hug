@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { PromoCode } from "@/domain/entities/database/promoCode";
 import { deletePromoCodeAction, updatePromoCodeAction } from "@/ui/hooks/admin/promo-codes";
-import { Trash2, Plus, Tag, ShoppingBag, Layers, Check, X, Pencil, Calendar } from "lucide-react";
+import { Trash2, Plus, Tag, ShoppingBag, Layers, Check, X, Pencil, Calendar, Lock } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslation } from "react-i18next";
@@ -128,6 +128,15 @@ export default function PromoCodesScreen({ initialPromoCodes }: PromoCodesScreen
                                                         <Tag className="h-4 w-4 " />
                                                     </div>
                                                     <span className="font-medium text-gray-900">{promo.code}</span>
+                                                    {promo.is_exclusive && (
+                                                        <span
+                                                            title="When enabled, this promo code will be applied exclusively, and no other discounts or promotional offers can be combined with it."
+                                                            className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-100 text-indigo-800 border border-indigo-200"
+                                                        >
+                                                            <Lock className="w-2.5 h-2.5" />
+                                                            Exclusive
+                                                        </span>
+                                                    )}
                                                 </div>
                                             </td>
                                             <td className="px-6 py-4">

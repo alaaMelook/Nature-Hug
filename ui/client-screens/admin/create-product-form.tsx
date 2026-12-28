@@ -11,6 +11,9 @@ import { MaterialSelector } from "@/ui/components/admin/materialSelector";
 import { Material } from "@/domain/entities/database/material";
 import { Category } from "@/domain/entities/database/category";
 import { CategoryMultiSelect } from "@/ui/components/admin/CategoryMultiSelect";
+import { MultiAttributeVariantManager } from "@/ui/components/admin/MultiAttributeVariantManager";
+import type { ProductVariantAttribute } from "@/domain/entities/database/variantAttribute";
+import { validateVariantCombinations } from "@/lib/utils/variantCombinations";
 import { ChevronDown, ChevronUp, Trash2, Plus, Image as ImageIcon, Box, Check, ChevronRight, ChevronLeft, Pencil, Star, Lock } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import Image from "next/image";
@@ -61,6 +64,9 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
     const [activeMaterialField, setActiveMaterialField] = useState<'main' | number | null>(null);
     const [currentStep, setCurrentStep] = useState(0);
     const [lastStepChangeTime, setLastStepChangeTime] = useState(0);
+    const [assignedVariantAttributes, setAssignedVariantAttributes] = useState<ProductVariantAttribute[]>(
+        editMode && initialProduct?.variant_attributes ? initialProduct.variant_attributes : []
+    );
 
     const steps = [
         { id: 'essentials', title: t("stepEssentials") },
@@ -139,12 +145,16 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
             visible: true,
             discount: cleanNumber(data.discount),
             category_ids: data.category_ids || [],
+            variant_attributes: assignedVariantAttributes,
             materials: data.materials?.map(processMaterial) || [],
             variants: data.variants?.map(v => ({
                 ...v,
                 price: cleanNumber(v.price),
                 stock: cleanNumber(v.stock),
                 discount: cleanNumber(v.discount),
+                sku: v.sku ? String(v.sku).trim() : null,
+                is_available: v.is_available !== false,
+                is_visible: v.is_visible !== false,
                 materials: v.materials?.map(processMaterial) || []
             })) || []
         };
@@ -163,14 +173,27 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
             return;
         }
 
+        if (hasVariants) {
+            const comboValidation = validateVariantCombinations(cleanedData.variants, {
+                requireAttributes: assignedVariantAttributes.length > 0,
+                mainPrice: cleanedData.price,
+            });
+            if (!comboValidation.valid) {
+                toast.error(comboValidation.errors[0]);
+                return;
+            }
+        }
+
         if (!mainPriceSet) {
             if (!hasVariants) {
                 toast.error(t("priceRequired")); // Main price required if no variants
                 return;
             }
 
-            // If variants exist, ALL must have price and image to bypass main price
-            const allVariantsValid = cleanedData.variants.every(v => v.price > 0);
+            // If variants exist, ALL available & visible variants must have price > 0 to bypass main price
+            const allVariantsValid = cleanedData.variants
+                .filter(v => v.is_available !== false && v.is_visible !== false)
+                .every(v => v.price > 0);
             if (!allVariantsValid) {
                 toast.error(t("variantsRequired"));
                 return;
@@ -705,19 +728,32 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
                             exit="exit"
                             className="space-y-6"
                         >
-                            <div className="bg-white rounded-xl shadow-sm border p-6">
-                                <div className="flex justify-between items-center mb-4">
+                            <div className="bg-white rounded-xl shadow-sm border p-6 space-y-6">
+                                <div className="flex justify-between items-center mb-2">
                                     <h2 className="text-xl font-semibold text-gray-800">
                                         {t("variants")} <span className="text-sm font-normal text-gray-500 ml-2">(Fields here override main product details)</span>
                                     </h2>
                                     <button
                                         type="button"
-                                        onClick={() => appendVariant({ name_en: "", price: 0, stock: 0, gallery: [], image: "" } as any)} // Ensure 'image' is initialized
+                                        onClick={() => appendVariant({ name_en: "", price: 0, stock: 0, gallery: [], image: "", is_available: true, is_visible: true, sku: "" } as any)} // Ensure 'image' is initialized
                                         className="text-sm bg-gray-100 hover:bg-gray-200 text-gray-800 px-3 py-1 rounded-lg font-medium transition-colors flex items-center gap-1"
                                     >
                                         <Plus size={16} /> {t("addVariant")}
                                     </button>
                                 </div>
+
+                                <MultiAttributeVariantManager
+                                    productNameEn={watch("name_en") || ""}
+                                    productNameAr={watch("name_ar") || ""}
+                                    productSlug={watch("slug") || ""}
+                                    defaultImage={watch("image_url") || watch("image") || ""}
+                                    defaultPrice={Number(watch("price") || 0)}
+                                    defaultStock={Number(watch("stock") || 0)}
+                                    assignedAttributes={assignedVariantAttributes}
+                                    onAssignedAttributesChange={setAssignedVariantAttributes}
+                                    variants={watch("variants") || []}
+                                    onVariantsChange={(nextVariants) => setValue("variants", nextVariants, { shouldDirty: true })}
+                                />
 
                                 <div className="space-y-4">
                                     <AnimatePresence>
@@ -805,6 +841,30 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
                                                     <div>
                                                         <label className="text-xs font-medium text-gray-500 uppercase">{t("distinguisherArabic")}</label>
                                                         <input {...register(`variants.${index}.type_ar` as const)} className="w-full border-gray-300 rounded shadow-sm p-1.5 border text-sm" placeholder={t("placeholders.distinguisher")} />
+                                                    </div>
+                                                    <div>
+                                                        <label className="text-xs font-medium text-gray-500 uppercase">SKU</label>
+                                                        <input {...register(`variants.${index}.sku` as const)} className="w-full border-gray-300 rounded shadow-sm p-1.5 border text-sm font-mono" placeholder="e.g., BB-LAV-250" />
+                                                    </div>
+                                                    <div className="flex items-end gap-4 pb-1">
+                                                        <label className="flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={watch(`variants.${index}.is_available`) !== false}
+                                                                onChange={(e) => setValue(`variants.${index}.is_available`, e.target.checked)}
+                                                                className="w-4 h-4 accent-emerald-600 rounded"
+                                                            />
+                                                            {i18n.language === 'ar' ? 'متاح للبيع' : 'Available'}
+                                                        </label>
+                                                        <label className="flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={watch(`variants.${index}.is_visible`) !== false}
+                                                                onChange={(e) => setValue(`variants.${index}.is_visible`, e.target.checked)}
+                                                                className="w-4 h-4 accent-blue-600 rounded"
+                                                            />
+                                                            {i18n.language === 'ar' ? 'مرئي' : 'Visible'}
+                                                        </label>
                                                     </div>
                                                 </div>
 

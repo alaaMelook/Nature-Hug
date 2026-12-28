@@ -1,3 +1,5 @@
+import type { VariantAttributeAssignment } from "../../database/variantAttribute";
+
 export interface OrderDetailsView {
     order_id: number;
     order_status: string;
@@ -44,6 +46,8 @@ export interface OrderItemView {
     product_base_name: string;
     variant_name: string;
     variant_type: string;
+    sku?: string | null;
+    variant_attributes?: VariantAttributeAssignment[] | null;
 }
 
 export interface BundleOrderMeta {

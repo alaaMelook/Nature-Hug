@@ -32,6 +32,7 @@ export const STAFF_PERMISSIONS: StaffPermission[] = [
             { key: 'products.all', label: 'All Products', labelAr: 'كل المنتجات', route: '/admin/products' },
             { key: 'products.packaging', label: 'Packaging Rules', labelAr: 'قواعد التغليف', route: '/admin/products/packaging-rules' },
             { key: 'products.categories', label: 'Categories', labelAr: 'التصنيفات', route: '/admin/products/categories' },
+            { key: 'products.attributes', label: 'Variant Attributes', labelAr: 'خصائص المتغيرات', route: '/admin/products/attributes' },
             { key: 'products.reviews', label: 'Reviews', labelAr: 'التقييمات', route: '/admin/products/reviews' },
         ]
     },

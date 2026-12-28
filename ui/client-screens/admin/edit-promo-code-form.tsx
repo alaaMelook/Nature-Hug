@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { updatePromoCodeAction } from "@/ui/hooks/admin/promo-codes";
 import { ProductAdminView } from "@/domain/entities/views/admin/productAdminView";
 import { ProfileView } from "@/domain/entities/views/shop/profileView";
-import { Save, ArrowLeft, Check, Search, Users, Calendar, Store } from "lucide-react";
+import { Save, ArrowLeft, Check, Search, Users, Calendar, Store, Lock } from "lucide-react";
 import Link from "next/link";
 import { useTranslation } from "react-i18next";
 import { PromoCode } from "@/domain/entities/database/promoCode";
@@ -64,6 +64,7 @@ export default function EditPromoCodeForm({ promoCode, products, customers = [] 
     const [amountOff, setAmountOff] = useState<string>(promoCode.amount_off ? promoCode.amount_off.toString() : "0");
     const [minOrderAmount, setMinOrderAmount] = useState<string>(promoCode.min_order_amount?.toString() || "");
     const [autoApply, setAutoApply] = useState<boolean>(promoCode.auto_apply || false);
+    const [isExclusive, setIsExclusive] = useState<boolean>(promoCode.is_exclusive || false);
     // Bazaar restriction state
     const [bazaarOnly, setBazaarOnly] = useState<boolean>(promoCode.bazaar_only || false);
     const [bazaarIds, setBazaarIds] = useState<number[]>(
@@ -108,6 +109,7 @@ export default function EditPromoCodeForm({ promoCode, products, customers = [] 
                 stacking_mode: stackingMode,
                 min_order_amount: minOrderAmount ? parseFloat(minOrderAmount) : undefined,
                 auto_apply: autoApply,
+                is_exclusive: isExclusive,
                 bazaar_only: bazaarOnly,
                 bazaar_ids: bazaarOnly ? bazaarIds : [],
             } as PromoCode);
@@ -393,6 +395,32 @@ export default function EditPromoCodeForm({ promoCode, products, customers = [] 
                                         className="sr-only peer"
                                     />
                                     <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary-100 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-600"></div>
+                                </div>
+                            </label>
+                        </div>
+
+                        {/* Exclusive Promo Code Toggle */}
+                        <div className="pt-4 border-t border-gray-100">
+                            <label className="flex items-center justify-between cursor-pointer group gap-4">
+                                <div>
+                                    <span className="text-sm font-medium text-gray-900 flex items-center gap-2">
+                                        <Lock className="w-4 h-4 text-indigo-600" />
+                                        {i18n.language === 'ar' ? 'كود خصم حصري (Exclusive Promo Code)' : 'Exclusive Promo Code'}
+                                    </span>
+                                    <span className="block text-xs text-gray-500 mt-0.5">
+                                        {i18n.language === 'ar'
+                                            ? 'عند التفعيل، سيتم تطبيق هذا الكود بشكل حصري ولا يمكن دمجه مع أي خصومات أو عروض أخرى.'
+                                            : 'When enabled, this promo code will be applied exclusively, and no other discounts or promotional offers can be combined with it.'}
+                                    </span>
+                                </div>
+                                <div className="relative flex-shrink-0">
+                                    <input
+                                        type="checkbox"
+                                        checked={isExclusive}
+                                        onChange={(e) => setIsExclusive(e.target.checked)}
+                                        className="sr-only peer"
+                                    />
+                                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-indigo-100 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
                                 </div>
                             </label>
                         </div>

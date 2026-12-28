@@ -1,6 +1,7 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { OrderDetailsView } from "@/domain/entities/views/admin/orderDetailsView";
+import { formatAttributeSummary } from "@/lib/utils/variantCombinations";
 import '@/public/fonts/NotoSansArabic-Regular.js';
 
 
@@ -257,11 +258,16 @@ export const generateInvoicePDF = (orders: OrderDetailsView | OrderDetailsView[]
 
             // 3. Regular Standalone Product Rows
             const regularItemRows = regularItems.map(subItem => {
-                const displayName = subItem.item_name || (
+                const baseName = subItem.item_name || (
                     subItem.variant_name && subItem.variant_name.trim()
                         ? `${subItem.product_base_name || ''} - ${subItem.variant_name.trim()}`.trim()
                         : subItem.product_base_name || 'Item'
                 );
+                const attrText = subItem.variant_attributes && subItem.variant_attributes.length > 0
+                    ? formatAttributeSummary(subItem.variant_attributes, 'en', ', ')
+                    : '';
+                const skuText = subItem.sku ? ` [SKU: ${subItem.sku}]` : '';
+                const displayName = attrText ? `${baseName}\n(${attrText})${skuText}` : `${baseName}${skuText}`;
 
                 return [
                     {
@@ -291,11 +297,16 @@ export const generateInvoicePDF = (orders: OrderDetailsView | OrderDetailsView[]
             }
         } else {
             tableBody = order.items.map(item => {
-                const displayName = item.item_name || (
+                const baseName = item.item_name || (
                     item.variant_name && item.variant_name.trim()
                         ? `${item.product_base_name || ''} - ${item.variant_name.trim()}`.trim()
                         : item.product_base_name || 'Item'
                 );
+                const attrText = item.variant_attributes && item.variant_attributes.length > 0
+                    ? formatAttributeSummary(item.variant_attributes, 'en', ', ')
+                    : '';
+                const skuText = item.sku ? ` [SKU: ${item.sku}]` : '';
+                const displayName = attrText ? `${baseName}\n(${attrText})${skuText}` : `${baseName}${skuText}`;
                 return [
                     displayName,
                     item.quantity.toString(),

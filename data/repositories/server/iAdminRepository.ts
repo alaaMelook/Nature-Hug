@@ -233,6 +233,67 @@ export class IAdminServerRepository implements AdminRepository {
                 console.error("[IAdminRepository] createProduct error:", error);
                 throw error;
             }
+
+            // Persist multi-attribute metadata (assigned attributes, SKUs, availability, combination values)
+            const newProductId = Number(data);
+            if (newProductId > 0) {
+                try {
+                    const {
+                        syncProductVariantAttributes,
+                        syncVariantAttributeValues,
+                    } = await import("@/lib/services/variantAttributeService");
+                    const { buildCombinationKey, formatVariantLabel } = await import("@/lib/utils/variantCombinations");
+
+                    if (product.variant_attributes && product.variant_attributes.length > 0) {
+                        await syncProductVariantAttributes(newProductId, product.variant_attributes);
+                    }
+
+                    if (product.variants && product.variants.length > 0) {
+                        // Fetch newly created variant IDs by slug
+                        const { data: createdVars } = await supabaseAdmin
+                            .schema('store')
+                            .from('product_variants')
+                            .select('id, slug')
+                            .eq('product_id', newProductId);
+
+                        const slugToId = new Map<string, number>();
+                        for (const cv of createdVars || []) {
+                            if (cv.slug) slugToId.set(cv.slug, cv.id);
+                        }
+
+                        for (const variant of product.variants) {
+                            const vid = slugToId.get(variant.slug);
+                            if (!vid) continue;
+                            const attrs = variant.attribute_values || [];
+                            const comboKey = attrs.length > 0
+                                ? buildCombinationKey(attrs.map(a => Number(a.value_id)))
+                                : (variant.combination_key || null);
+                            const typeEn = formatVariantLabel(attrs, 'en', ' / ') || variant.type_en || '';
+                            const typeAr = formatVariantLabel(attrs, 'ar', ' / ') || variant.type_ar || '';
+
+                            await supabaseAdmin
+                                .schema('store')
+                                .from('product_variants')
+                                .update({
+                                    sku: variant.sku ? String(variant.sku).trim() : null,
+                                    is_available: variant.is_available !== false,
+                                    is_visible: variant.is_visible !== false,
+                                    combination_key: comboKey,
+                                    ...(typeEn ? { type_en: typeEn } : {}),
+                                    ...(typeAr ? { type_ar: typeAr } : {}),
+                                })
+                                .eq('id', vid);
+
+                            if (attrs.length > 0) {
+                                await syncVariantAttributeValues(vid, attrs);
+                            }
+                        }
+                    }
+                } catch (attrErr) {
+                    console.warn("[IAdminRepository] Multi-attribute sync skipped after createProduct:", attrErr);
+                }
+            }
+
             return data;
 
         } catch (deductionError) {
@@ -372,40 +433,129 @@ export class IAdminServerRepository implements AdminRepository {
             }
         }
 
-        // 3. Update variants
+        // 3. Sync assigned product variant attributes & combinations
+        const {
+            syncProductVariantAttributes,
+            syncVariantAttributeValues,
+        } = await import("@/lib/services/variantAttributeService");
+        const {
+            buildCombinationKey,
+            formatVariantLabel,
+            slugifyVariantSegment,
+        } = await import("@/lib/utils/variantCombinations");
+
+        if (product.variant_attributes !== undefined) {
+            try {
+                await syncProductVariantAttributes(product.product_id, product.variant_attributes || []);
+            } catch (attrErr) {
+                console.warn("[IAdminRepository] Failed to sync product_variant_attributes:", attrErr);
+            }
+        }
+
+        // Fetch existing variants so we can safely insert new ones and preserve historical ones on removal
+        const { data: existingVarRows } = await supabaseAdmin.schema('store')
+            .from('product_variants')
+            .select('id, slug')
+            .eq('product_id', product.product_id);
+        const existingVarIds = new Set<number>((existingVarRows || []).map((r: any) => Number(r.id)));
         const variantIds: number[] = [];
+
         for (const variant of (product.variants || [])) {
-            if (variant.id) {
-                // Update existing variant
-                await supabaseAdmin.schema('store')
+            const attrValues = variant.attribute_values || [];
+            const comboKey = attrValues.length > 0
+                ? buildCombinationKey(attrValues.map(a => Number(a.value_id)))
+                : (variant.combination_key || null);
+            const typeEn = formatVariantLabel(attrValues, 'en', ' / ') || variant.type_en || '';
+            const typeAr = formatVariantLabel(attrValues, 'ar', ' / ') || variant.type_ar || '';
+
+            const basePayload: Record<string, any> = {
+                name_en: variant.name_en,
+                name_ar: variant.name_ar,
+                price: variant.price,
+                stock: variant.stock,
+                discount: variant.discount || 0,
+                description_en: variant.description_en || '',
+                description_ar: variant.description_ar || '',
+                type_en: typeEn,
+                type_ar: typeAr,
+                image: variant.image && variant.image.trim() ? variant.image.trim() : null,
+                gallery: variant.gallery || [],
+                slug: variant.slug || `${product.slug}-${slugifyVariantSegment(typeEn) || Date.now()}`,
+                is_visible: variant.is_visible !== false,
+            };
+
+            const extendedPayload: Record<string, any> = {
+                ...basePayload,
+                sku: variant.sku ? String(variant.sku).trim() : null,
+                is_available: variant.is_available !== false,
+                combination_key: comboKey,
+            };
+
+            let targetVariantId: number | null = null;
+            if (variant.id && existingVarIds.has(Number(variant.id))) {
+                // Update existing variant (with graceful fallback if extended columns aren't migrated yet)
+                const { error: updErr } = await supabaseAdmin.schema('store')
                     .from('product_variants')
-                    .update({
-                        name_en: variant.name_en,
-                        name_ar: variant.name_ar,
-                        price: variant.price,
-                        stock: variant.stock,
-                        discount: variant.discount || 0,
-                        description_en: variant.description_en || '',
-                        description_ar: variant.description_ar || '',
-                        type_en: variant.type_en || '',
-                        type_ar: variant.type_ar || '',
-                        image: variant.image || '',
-                        gallery: variant.gallery || [],
-                        slug: variant.slug
-                    })
+                    .update(extendedPayload)
                     .eq('id', variant.id);
 
-                variantIds.push(variant.id);
+                if (updErr) {
+                    console.warn("[IAdminRepository] Extended variant update failed, retrying legacy columns:", updErr.message);
+                    await supabaseAdmin.schema('store')
+                        .from('product_variants')
+                        .update(basePayload)
+                        .eq('id', variant.id);
+                }
+                targetVariantId = Number(variant.id);
+            } else {
+                // Insert NEW variant added during edit mode
+                const { data: inserted, error: insErr } = await supabaseAdmin.schema('store')
+                    .from('product_variants')
+                    .insert({
+                        product_id: product.product_id,
+                        ...extendedPayload,
+                    })
+                    .select('id')
+                    .single();
+
+                if (insErr) {
+                    console.warn("[IAdminRepository] Extended variant insert failed, retrying legacy columns:", insErr.message);
+                    const { data: fallbackIns, error: fallbackErr } = await supabaseAdmin.schema('store')
+                        .from('product_variants')
+                        .insert({
+                            product_id: product.product_id,
+                            ...basePayload,
+                        })
+                        .select('id')
+                        .single();
+                    if (fallbackErr) {
+                        console.error("[IAdminRepository] Variant insert ERROR:", fallbackErr);
+                    } else {
+                        targetVariantId = fallbackIns?.id ?? null;
+                    }
+                } else {
+                    targetVariantId = inserted?.id ?? null;
+                }
+            }
+
+            if (targetVariantId) {
+                variantIds.push(targetVariantId);
+
+                // Sync multi-attribute value links
+                if (attrValues.length > 0) {
+                    try {
+                        await syncVariantAttributeValues(targetVariantId, attrValues);
+                    } catch (attrValErr) {
+                        console.warn("[IAdminRepository] Failed to sync variant attribute values:", attrValErr);
+                    }
+                }
 
                 // Update variant materials
-                console.log("[IAdminRepository] Variant", variant.id, "materials:", variant.materials);
                 if (variant.materials && variant.materials.length > 0) {
                     const variantMaterialIds: number[] = [];
 
                     for (const mat of variant.materials) {
-                        console.log("[IAdminRepository] Processing variant material:", mat);
                         if (mat.id && typeof mat.id === 'number' && mat.id > 0) {
-                            // Update existing material link
                             const { error: matError } = await supabaseAdmin.schema('store')
                                 .from('product_materials')
                                 .update({
@@ -418,18 +568,11 @@ export class IAdminServerRepository implements AdminRepository {
                                 variantMaterialIds.push(mat.id);
                             }
                         } else {
-                            // Upsert new material link (handles duplicate key)
-                            console.log("[IAdminRepository] Upserting variant material:", {
-                                product_id: product.product_id,
-                                variant_id: variant.id,
-                                material_id: mat.material_id,
-                                grams_used: mat.grams_used
-                            });
                             const { data: newMat, error: insertError } = await supabaseAdmin.schema('store')
                                 .from('product_materials')
                                 .upsert({
                                     product_id: product.product_id,
-                                    variant_id: variant.id,
+                                    variant_id: targetVariantId,
                                     material_id: mat.material_id,
                                     grams_used: mat.grams_used,
                                     measurement_unit: mat.measurement_unit || 'gm'
@@ -439,9 +582,8 @@ export class IAdminServerRepository implements AdminRepository {
 
                             if (insertError) {
                                 console.error("[IAdminRepository] Variant material insert ERROR:", insertError);
-                            } else {
-                                console.log("[IAdminRepository] Variant material inserted successfully, id:", newMat?.id);
-                                if (newMat?.id) variantMaterialIds.push(newMat.id);
+                            } else if (newMat?.id) {
+                                variantMaterialIds.push(newMat.id);
                             }
                         }
                     }
@@ -452,9 +594,37 @@ export class IAdminServerRepository implements AdminRepository {
                             .from('product_materials')
                             .delete()
                             .eq('product_id', product.product_id)
-                            .eq('variant_id', variant.id)
+                            .eq('variant_id', targetVariantId)
                             .not('id', 'in', `(${variantMaterialIds.join(',')})`);
                     }
+                }
+            }
+        }
+
+        // Safely exclude removed variants when editing (archive if referenced by orders, else delete)
+        if (product.variants !== undefined) {
+            const removedVariantIds = Array.from(existingVarIds).filter(id => !variantIds.includes(id));
+            for (const rid of removedVariantIds) {
+                const { count } = await supabaseAdmin.schema('store')
+                    .from('order_items')
+                    .select('id', { count: 'exact', head: true })
+                    .eq('variant_id', rid);
+                if ((count || 0) > 0) {
+                    const { error: archErr } = await supabaseAdmin.schema('store')
+                        .from('product_variants')
+                        .update({ is_available: false, is_visible: false })
+                        .eq('id', rid);
+                    if (archErr) {
+                        await supabaseAdmin.schema('store')
+                            .from('product_variants')
+                            .update({ is_visible: false })
+                            .eq('id', rid);
+                    }
+                } else {
+                    await supabaseAdmin.schema('store')
+                        .from('product_variants')
+                        .delete()
+                        .eq('id', rid);
                 }
             }
         }
@@ -578,6 +748,46 @@ export class IAdminServerRepository implements AdminRepository {
             variantsByProductId[v.product_id].push(v);
         }
 
+        // Enrich variants with SKU / availability / multi-attribute values safely
+        const allVariantIds = variantRows.map((v: any) => v.variant_id).filter(Boolean);
+        const variantExtraMap: Record<number, any> = {};
+        const variantAttrsMap: Record<number, any[]> = {};
+        if (allVariantIds.length > 0) {
+            try {
+                const { data: extraVarRows } = await supabaseAdmin.schema('store')
+                    .from('product_variants')
+                    .select('*')
+                    .in('id', allVariantIds);
+                for (const ev of extraVarRows || []) {
+                    variantExtraMap[ev.id] = ev;
+                }
+            } catch { /* ignore */ }
+
+            try {
+                const { data: pvavRows } = await supabaseAdmin.schema('store')
+                    .from('product_variant_attribute_values')
+                    .select('variant_id, attribute_id, attribute_value_id, variant_attributes(id, slug, name_en, name_ar, sort_order), variant_attribute_values(id, slug, value_en, value_ar)')
+                    .in('variant_id', allVariantIds);
+                for (const row of pvavRows || []) {
+                    const attr = row.variant_attributes as any;
+                    const val = row.variant_attribute_values as any;
+                    if (!attr || !val) continue;
+                    const list = variantAttrsMap[row.variant_id] || [];
+                    list.push({
+                        attribute_id: attr.id,
+                        attribute_slug: attr.slug,
+                        attribute_name_en: attr.name_en,
+                        attribute_name_ar: attr.name_ar ?? attr.name_en,
+                        value_id: val.id,
+                        value_slug: val.slug,
+                        value_en: val.value_en,
+                        value_ar: val.value_ar ?? val.value_en,
+                    });
+                    variantAttrsMap[row.variant_id] = list;
+                }
+            } catch { /* ignore if migration not yet run */ }
+        }
+
         // Build result: merge variants into parent products
         return parentRows.map((product: any) => {
             const variants = variantsByProductId[product.product_id] || [];
@@ -585,7 +795,11 @@ export class IAdminServerRepository implements AdminRepository {
 
             // If product has variants, sum variant stocks for the total
             const totalStock = hasVariants
-                ? variants.reduce((sum: number, v: any) => sum + (v.stock || 0), 0)
+                ? variants.reduce((sum: number, v: any) => {
+                    const ev = variantExtraMap[v.variant_id];
+                    if (ev && ev.is_available === false) return sum;
+                    return sum + (v.stock || 0);
+                }, 0)
                 : product.stock;
 
             return {
@@ -594,23 +808,31 @@ export class IAdminServerRepository implements AdminRepository {
                 stock: totalStock,
                 categories: categoriesMap[product.product_id] || [],
                 category_ids: (categoriesMap[product.product_id] || []).map((c: any) => c.id),
-                variants: variants.map((v: any) => ({
-                    id: v.variant_id,
-                    product_id: v.product_id,
-                    name_en: v.name_en || '',
-                    name_ar: v.name_ar || '',
-                    price: v.price || 0,
-                    stock: v.stock || 0,
-                    discount: v.discount || 0,
-                    description_en: v.description_en || '',
-                    description_ar: v.description_ar || '',
-                    type_en: '',
-                    type_ar: '',
-                    image: v.image_url || v.image || '',
-                    gallery: v.gallery || [],
-                    slug: v.slug || '',
-                    materials: []
-                }))
+                variants: variants.map((v: any) => {
+                    const ev = variantExtraMap[v.variant_id];
+                    return {
+                        id: v.variant_id,
+                        product_id: v.product_id,
+                        name_en: v.name_en || '',
+                        name_ar: v.name_ar || '',
+                        price: v.price || 0,
+                        stock: v.stock || 0,
+                        discount: v.discount || 0,
+                        description_en: v.description_en || '',
+                        description_ar: v.description_ar || '',
+                        type_en: ev?.type_en || v.type || '',
+                        type_ar: ev?.type_ar || '',
+                        sku: ev?.sku || null,
+                        is_available: ev ? ev.is_available !== false : true,
+                        is_visible: ev ? ev.is_visible !== false : (v.visible !== false),
+                        combination_key: ev?.combination_key || null,
+                        attribute_values: variantAttrsMap[v.variant_id] || [],
+                        image: v.image_url || v.image || '',
+                        gallery: v.gallery || [],
+                        slug: v.slug || '',
+                        materials: []
+                    };
+                })
             };
         });
     }
@@ -661,11 +883,20 @@ export class IAdminServerRepository implements AdminRepository {
         const { data: variants, error: variantsError } = await supabaseAdmin.schema('store')
             .from('product_variants')
             .select('*')
-            .eq('product_id', product.id);
+            .eq('product_id', product.id)
+            .order('id', { ascending: true });
 
         if (variantsError) {
             console.error("[IAdminRepository] getProductForEdit variants error:", variantsError);
         }
+
+        // 2b. Fetch multi-attribute metadata safely
+        const { fetchProductVariantMetadata } = await import("@/lib/services/variantAttributeService");
+        const { assignedAttributes, variantValuesMap } = await fetchProductVariantMetadata(
+            supabaseAdmin,
+            product.id,
+            (variants || []).map((v: any) => v.id)
+        );
 
         // 3. Get materials for main product (variant_id IS NULL)
         // Note: product_materials is in store schema, materials is in admin schema
@@ -762,6 +993,7 @@ export class IAdminServerRepository implements AdminRepository {
             faq_en: product.faq_en || {},
             faq_ar: product.faq_ar || {},
             gallery: product.gallery || [],
+            variant_attributes: assignedAttributes,
             variants: variantsWithMaterials.map((v: any) => ({
                 id: v.id,
                 product_id: product.id,
@@ -774,6 +1006,11 @@ export class IAdminServerRepository implements AdminRepository {
                 description_ar: v.description_ar || '',
                 type_en: v.type_en || '',
                 type_ar: v.type_ar || '',
+                sku: v.sku || null,
+                is_available: v.is_available !== false,
+                is_visible: v.is_visible !== false,
+                combination_key: v.combination_key || null,
+                attribute_values: variantValuesMap[v.id] || [],
                 image: v.image || '',
                 gallery: v.gallery || [],
                 slug: v.slug || '',

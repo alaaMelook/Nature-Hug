@@ -997,7 +997,23 @@ export function OrderDetailsScreen({ order, governorate, products }: { order: Or
                                                             </div>
                                                             {/* name + price */}
                                                             <div className="flex-1 min-w-0 flex items-center justify-between gap-4">
-                                                                <p className="text-sm font-medium text-gray-900 leading-snug">{item.item_name}</p>
+                                                                <div className="min-w-0">
+                                                                    <p className="text-sm font-medium text-gray-900 leading-snug">{item.item_name}</p>
+                                                                    {((item.variant_attributes && item.variant_attributes.length > 0) || item.sku) && (
+                                                                        <div className="flex flex-wrap gap-1 mt-1">
+                                                                            {(item.variant_attributes || []).map((av: any) => (
+                                                                                <span key={`${av.attribute_id}-${av.value_id}`} className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-100">
+                                                                                    {av.attribute_name_en}: {av.value_en}
+                                                                                </span>
+                                                                            ))}
+                                                                            {item.sku && (
+                                                                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">
+                                                                                    SKU: {item.sku}
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
                                                                 <div className="text-right flex-shrink-0">
                                                                     {hasDiscount ? (
                                                                         <>
@@ -1167,7 +1183,23 @@ export function OrderDetailsScreen({ order, governorate, products }: { order: Or
                                                         </div>
                                                         {/* name + price */}
                                                         <div className="flex-1 min-w-0 flex items-center justify-between gap-4">
-                                                            <p className="text-sm font-medium text-gray-900 leading-snug">{displayName}</p>
+                                                            <div className="min-w-0">
+                                                                <p className="text-sm font-medium text-gray-900 leading-snug">{displayName}</p>
+                                                                {((item.variant_attributes && item.variant_attributes.length > 0) || item.sku) && (
+                                                                    <div className="flex flex-wrap gap-1 mt-1">
+                                                                        {(item.variant_attributes || []).map((av: any) => (
+                                                                            <span key={`${av.attribute_id}-${av.value_id}`} className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-100">
+                                                                                {av.attribute_name_en}: {av.value_en}
+                                                                            </span>
+                                                                        ))}
+                                                                        {item.sku && (
+                                                                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">
+                                                                                SKU: {item.sku}
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+                                                            </div>
                                                             <div className="text-right flex-shrink-0">
                                                                 {hasDiscount ? (
                                                                     <>

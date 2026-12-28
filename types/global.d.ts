@@ -20,6 +20,7 @@ declare global {
         percentage_off?: number;
         amount_off?: number;  // Fixed amount discount in EGP
         auto_apply?: boolean; // Whether this was auto-applied
+        is_exclusive?: boolean; // Whether this promo code is exclusive (no stacking or other discounts)
     }
     interface Cart {
         promoCode: string | null;  // Keep for backward compatibility

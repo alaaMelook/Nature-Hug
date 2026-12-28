@@ -137,6 +137,7 @@ export class ValidatePromoCode {
 
         return {
             isAdmin: promo.free_shipping && promo.percentage_off === 100,
+            isExclusive: Boolean(promo.is_exclusive),
             isValid: true,
             discount: totalDiscount,
             promoCode: promo.code,

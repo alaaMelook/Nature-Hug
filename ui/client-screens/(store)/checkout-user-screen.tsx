@@ -106,40 +106,22 @@ export function CheckoutUserScreen({ governorates, user }: { governorates: Gover
             }
         }
 
-        // Calculate subtotal from items directly (using effective item prices)
-        const subtotal = cart.items.reduce((sum, item) => sum + (((item.price ?? 0) - (item.discount ?? 0)) * (item.quantity ?? 1)), 0);
+        const { computeCartSubtotal, hasExclusivePromo, recalculatePromoDiscounts } = await import("@/lib/utils/promoCalculations");
+        const isExclusiveActive = hasExclusivePromo(cart.promoCodes);
 
-        // Calculate discounts sequentially
-        let remainingAmount = subtotal;
-        const appliedPromoCodesWithCorrectDiscounts: { id: number; code: string; discount: number; auto_apply: boolean }[] = [];
-
-        // First: Apply all fixed amount discounts (amount_off)
-        cart.promoCodes?.forEach(p => {
-            if (p.amount_off && p.amount_off > 0) {
-                const promoDiscount = Math.min(p.amount_off, remainingAmount);
-                appliedPromoCodesWithCorrectDiscounts.push({
-                    id: p.id,
-                    code: p.code,
-                    discount: promoDiscount,
-                    auto_apply: p.auto_apply ?? false
-                });
-                remainingAmount -= promoDiscount;
-            }
-        });
-
-        // Then: Apply percentage discounts on the remaining amount
-        cart.promoCodes?.forEach(p => {
-            if (p.percentage_off && p.percentage_off > 0) {
-                const promoDiscount = remainingAmount * (p.percentage_off / 100);
-                appliedPromoCodesWithCorrectDiscounts.push({
-                    id: p.id,
-                    code: p.code,
-                    discount: promoDiscount,
-                    auto_apply: p.auto_apply ?? false
-                });
-                remainingAmount -= promoDiscount;
-            }
-        });
+        // Calculate subtotal from items directly (using original prices if exclusive promo is active)
+        const subtotal = computeCartSubtotal(cart.items, isExclusiveActive);
+        const recalculatedPromos = recalculatePromoDiscounts(cart.promoCodes || [], subtotal);
+        const appliedPromoCodesWithCorrectDiscounts = recalculatedPromos
+            .filter(p => (p.amount_off && p.amount_off > 0) || (p.percentage_off && p.percentage_off > 0) || p.free_shipping)
+            .map(p => ({
+                id: p.id,
+                code: p.code,
+                discount: p.discount || 0,
+                auto_apply: p.auto_apply ?? false,
+                free_shipping: p.free_shipping ?? false,
+                is_exclusive: p.is_exclusive ?? false,
+            }));
 
         const totalDiscount = appliedPromoCodesWithCorrectDiscounts.reduce((sum, p) => sum + p.discount, 0);
 

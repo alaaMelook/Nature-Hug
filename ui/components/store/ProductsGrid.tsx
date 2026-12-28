@@ -41,7 +41,7 @@ export function BundleCard({ product }: { product: ProductView }) {
             {/* Image */}
             <div className="relative aspect-[4/3] bg-gray-100">
                 <Image
-                    src={product.image ?? 'https://placehold.co/400x300/D1D5DB/4B5563?text=Bundle'}
+                    src={product.image || 'https://placehold.co/400x300/D1D5DB/4B5563?text=Bundle'}
                     alt={product.name}
                     fill
                     className="object-cover"
@@ -159,7 +159,7 @@ export function ProductCard({
         >
             <div className={`relative ${compact ? "aspect-[4/3]" : "aspect-w-4 aspect-h-3"} block`}>
                 <Image
-                    src={product.image ?? "https://placehold.co/400x400/D1D5DB/4B5563?text=Image+Not+Found"}
+                    src={product.image || "https://placehold.co/400x400/D1D5DB/4B5563?text=Image+Not+Found"}
                     alt={product.name || "Product image"}
                     className={`w-full object-cover align-middle ${compact ? "aspect-[4/3]" : "aspect-w-4 aspect-h-3"}`}
                     onError={(e) => {

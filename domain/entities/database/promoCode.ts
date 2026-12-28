@@ -21,6 +21,7 @@ export interface PromoCode {
     amount_off?: number; // Fixed amount discount in EGP (alternative to percentage_off)
     min_order_amount?: number; // Minimum cart total required to use this promo code
     auto_apply?: boolean; // If true, discount applies automatically at checkout without entering code
+    is_exclusive?: boolean; // If true, cannot be combined with any other promo codes or discounts
     bazaar_only?: boolean; // If true, this promo code only works in bazaar POS (hidden from online store)
     bazaar_id?: number | null; // DEPRECATED: single bazaar (kept for backward compatibility)
     bazaar_ids?: number[]; // If set, this promo code only works for these specific bazaars

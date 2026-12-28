@@ -1,5 +1,9 @@
 import { Category } from "../../database/category";
 import { FAQs } from "../../database/faq";
+import type {
+    ProductVariantAttribute,
+    VariantAttributeAssignment,
+} from "../../database/variantAttribute";
 
 export interface ProductAdminView {
     product_id: number;
@@ -22,6 +26,8 @@ export interface ProductAdminView {
     faq_en: any;
     faq_ar: any;
     gallery: (string | undefined)[];
+    /** Selected attribute definitions assigned to this product */
+    variant_attributes?: ProductVariantAttribute[];
     variants: ProductVariantAdminView[];
     materials: ProductMaterialAdminView[];
     visible: boolean;
@@ -39,6 +45,11 @@ export interface ProductVariantAdminView {
     description_ar: string;
     type_en: string;
     type_ar: string;
+    sku?: string | null;
+    is_available?: boolean;
+    is_visible?: boolean;
+    combination_key?: string | null;
+    attribute_values?: VariantAttributeAssignment[];
     image: string;
     gallery: (string | undefined)[];
     slug: string;
