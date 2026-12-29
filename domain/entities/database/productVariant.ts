@@ -20,6 +20,7 @@ export interface ProductVariant {
     sku?: string | null;
     is_available?: boolean;
     is_visible?: boolean;
+    show_in_listing?: boolean;
     combination_key?: string | null;
     attribute_values?: VariantAttributeAssignment[];
     created_at: string;

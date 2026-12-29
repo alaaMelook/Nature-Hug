@@ -46,6 +46,7 @@ export async function GET(
                 ...v,
                 is_available: v.is_available ?? v.is_visible ?? true,
                 is_visible: v.is_visible ?? true,
+                show_in_listing: v.show_in_listing !== false,
                 attribute_values: variantValuesMap[v.id] || [],
             })),
         });
@@ -130,8 +131,9 @@ export async function PUT(
                 sku: variant.sku ? String(variant.sku).trim() : null,
                 is_available: variant.is_available !== false,
                 is_visible: variant.is_visible !== false,
+                show_in_listing: variant.show_in_listing !== false,
                 combination_key: comboKey,
-                image: variant.image || "",
+                image: variant.image && String(variant.image).trim() ? String(variant.image).trim() : null,
                 gallery: Array.isArray(variant.gallery) ? variant.gallery.filter(Boolean) : [],
             };
 

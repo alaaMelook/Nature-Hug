@@ -248,6 +248,7 @@ export function MultiAttributeVariantManager({
                 sku,
                 is_available: true,
                 is_visible: true,
+                show_in_listing: true,
                 combination_key: key,
                 attribute_values: assignmentList,
                 image: inheritedImage,
@@ -502,17 +503,34 @@ export function MultiAttributeVariantManager({
             {/* Quick Matrix Summary Table */}
             {variants.length > 0 && (
                 <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-                    <div className="px-3 py-2 bg-gray-50 border-b flex items-center justify-between text-xs text-gray-600">
+                    <div className="px-3 py-2 bg-gray-50 border-b flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
                         <span className="font-semibold">
                             {isAr
                                 ? `التركيبات (${variants.length})`
                                 : `Combinations Matrix (${variants.length})`}
                         </span>
-                        <span className="text-[11px]">
-                            {isAr
-                                ? `متاح: ${variants.filter((v) => v.is_available !== false).length}`
-                                : `Available: ${variants.filter((v) => v.is_available !== false).length} · Unavailable: ${variants.filter((v) => v.is_available === false).length}`}
-                        </span>
+                        <div className="flex items-center gap-3 flex-wrap">
+                            <button
+                                type="button"
+                                onClick={() => onVariantsChange(variants.map((v) => ({ ...v, show_in_listing: false })))}
+                                className="text-[11px] px-2 py-0.5 rounded bg-white border border-gray-300 hover:bg-gray-100 text-gray-700"
+                                title={isAr ? "إخفاء كل التركيبات من الصفحة الرئيسية والمتجر (تظهر داخل المنتج فقط)" : "Hide all combinations from Home/Shop (show inside product page only)"}
+                            >
+                                {isAr ? "إخفاء الكل من الرئيسية" : "Hide all from Home"}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onVariantsChange(variants.map((v) => ({ ...v, show_in_listing: true })))}
+                                className="text-[11px] px-2 py-0.5 rounded bg-white border border-gray-300 hover:bg-gray-100 text-gray-700"
+                            >
+                                {isAr ? "إظهار الكل في الرئيسية" : "Show all on Home"}
+                            </button>
+                            <span className="text-[11px]">
+                                {isAr
+                                    ? `متاح: ${variants.filter((v) => v.is_available !== false).length}`
+                                    : `Available: ${variants.filter((v) => v.is_available !== false).length} · Unavailable: ${variants.filter((v) => v.is_available === false).length}`}
+                            </span>
+                        </div>
                     </div>
                     <div className="overflow-x-auto">
                         <table className="w-full text-xs">
@@ -523,7 +541,8 @@ export function MultiAttributeVariantManager({
                                     <th className="px-2 py-2 text-start">{isAr ? "السعر" : "Price"}</th>
                                     <th className="px-2 py-2 text-start">{isAr ? "خصم" : "Disc."}</th>
                                     <th className="px-2 py-2 text-start">{isAr ? "المخزون" : "Stock"}</th>
-                                    <th className="px-2 py-2 text-center">{isAr ? "متاح" : "Available"}</th>
+                                    <th className="px-2 py-2 text-center" title={isAr ? "متاح للشراء" : "Available for purchase"}>{isAr ? "متاح" : "Available"}</th>
+                                    <th className="px-2 py-2 text-center" title={isAr ? "تظهر ككارت منفصل في الرئيسية والمتجر" : "Show as separate card on Home & Shop"}>{isAr ? "عرض بالرئيسية" : "Show on Home"}</th>
                                     <th className="px-2 py-2 text-center">{isAr ? "إزالة" : "Exclude"}</th>
                                 </tr>
                             </thead>
@@ -623,6 +642,23 @@ export function MultiAttributeVariantManager({
                                                         })
                                                     }
                                                     className="w-4 h-4 accent-emerald-600 cursor-pointer"
+                                                />
+                                            </td>
+                                            <td className="px-2 py-2 text-center">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={v.show_in_listing !== false}
+                                                    onChange={(e) =>
+                                                        updateVariantField(idx, {
+                                                            show_in_listing: e.target.checked,
+                                                        })
+                                                    }
+                                                    title={
+                                                        v.show_in_listing !== false
+                                                            ? (isAr ? "تظهر ككارت منفصل في الرئيسية والمتجر" : "Shown as a separate card on Home & Shop")
+                                                            : (isAr ? "تظهر داخل صفحة المنتج فقط" : "Hidden from Home & Shop; selectable inside product page only")
+                                                    }
+                                                    className="w-4 h-4 accent-blue-600 cursor-pointer"
                                                 />
                                             </td>
                                             <td className="px-2 py-2 text-center">

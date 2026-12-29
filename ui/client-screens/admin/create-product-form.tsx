@@ -155,6 +155,7 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
                 sku: v.sku ? String(v.sku).trim() : null,
                 is_available: v.is_available !== false,
                 is_visible: v.is_visible !== false,
+                show_in_listing: v.show_in_listing !== false,
                 materials: v.materials?.map(processMaterial) || []
             })) || []
         };
@@ -735,7 +736,7 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
                                     </h2>
                                     <button
                                         type="button"
-                                        onClick={() => appendVariant({ name_en: "", price: 0, stock: 0, gallery: [], image: "", is_available: true, is_visible: true, sku: "" } as any)} // Ensure 'image' is initialized
+                                        onClick={() => appendVariant({ name_en: "", price: 0, stock: 0, gallery: [], image: "", is_available: true, is_visible: true, show_in_listing: true, sku: "" } as any)} // Ensure 'image' is initialized
                                         className="text-sm bg-gray-100 hover:bg-gray-200 text-gray-800 px-3 py-1 rounded-lg font-medium transition-colors flex items-center gap-1"
                                     >
                                         <Plus size={16} /> {t("addVariant")}
@@ -864,6 +865,15 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
                                                                 className="w-4 h-4 accent-blue-600 rounded"
                                                             />
                                                             {i18n.language === 'ar' ? 'مرئي' : 'Visible'}
+                                                        </label>
+                                                        <label className="flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer" title={i18n.language === 'ar' ? 'عند إلغاء التحديد، تظهر داخل صفحة المنتج فقط ولا تظهر ككارت منفصل في الرئيسية' : 'When unchecked, selectable inside the product page only (hidden from Home/Shop cards)'}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={watch(`variants.${index}.show_in_listing`) !== false}
+                                                                onChange={(e) => setValue(`variants.${index}.show_in_listing`, e.target.checked)}
+                                                                className="w-4 h-4 accent-indigo-600 rounded"
+                                                            />
+                                                            {i18n.language === 'ar' ? 'عرض في الرئيسية/المتجر' : 'Show on Home / Shop'}
                                                         </label>
                                                     </div>
                                                 </div>

@@ -271,18 +271,34 @@ export class IAdminServerRepository implements AdminRepository {
                             const typeEn = formatVariantLabel(attrs, 'en', ' / ') || variant.type_en || '';
                             const typeAr = formatVariantLabel(attrs, 'ar', ' / ') || variant.type_ar || '';
 
-                            await supabaseAdmin
+                            const { error: createMetaErr } = await supabaseAdmin
                                 .schema('store')
                                 .from('product_variants')
                                 .update({
                                     sku: variant.sku ? String(variant.sku).trim() : null,
                                     is_available: variant.is_available !== false,
                                     is_visible: variant.is_visible !== false,
+                                    show_in_listing: variant.show_in_listing !== false,
                                     combination_key: comboKey,
                                     ...(typeEn ? { type_en: typeEn } : {}),
                                     ...(typeAr ? { type_ar: typeAr } : {}),
                                 })
                                 .eq('id', vid);
+
+                            if (createMetaErr) {
+                                await supabaseAdmin
+                                    .schema('store')
+                                    .from('product_variants')
+                                    .update({
+                                        sku: variant.sku ? String(variant.sku).trim() : null,
+                                        is_available: variant.is_available !== false,
+                                        is_visible: variant.is_visible !== false,
+                                        combination_key: comboKey,
+                                        ...(typeEn ? { type_en: typeEn } : {}),
+                                        ...(typeAr ? { type_ar: typeAr } : {}),
+                                    })
+                                    .eq('id', vid);
+                            }
 
                             if (attrs.length > 0) {
                                 await syncVariantAttributeValues(vid, attrs);
@@ -452,12 +468,42 @@ export class IAdminServerRepository implements AdminRepository {
             }
         }
 
-        // Fetch existing variants so we can safely insert new ones and preserve historical ones on removal
+        // Fetch existing variants (including archived/hidden ones!) so we can safely reuse/reactivate
+        // matching rows by ID, combination_key, or slug instead of hitting product_variants_slug_key (23505).
         const { data: existingVarRows } = await supabaseAdmin.schema('store')
             .from('product_variants')
-            .select('id, slug')
+            .select('*')
             .eq('product_id', product.product_id);
         const existingVarIds = new Set<number>((existingVarRows || []).map((r: any) => Number(r.id)));
+        const existingByComboKey = new Map<string, any>();
+        const existingBySlug = new Map<string, any>();
+        for (const r of existingVarRows || []) {
+            if (r.combination_key) existingByComboKey.set(String(r.combination_key), r);
+            if (r.slug) existingBySlug.set(String(r.slug).toLowerCase(), r);
+        }
+
+        // Helper: check if error is specifically a missing-column error (pre-migration fallback)
+        const isMissingColErr = (err: any) =>
+            err?.code === '42703' ||
+            err?.code === 'PGRST204' ||
+            String(err?.message || '').toLowerCase().includes('could not find the') ||
+            String(err?.message || '').toLowerCase().includes('column') && String(err?.message || '').toLowerCase().includes('does not exist');
+
+        const ensureUniqueVariantSlug = async (desiredSlug: string, excludeId?: number | null): Promise<string> => {
+            const base = slugifyVariantSegment(desiredSlug) || `${product.slug}-${Date.now()}`;
+            let candidate = base;
+            let suffix = 2;
+            for (let attempt = 0; attempt < 20; attempt++) {
+                let q = supabaseAdmin.schema('store').from('product_variants').select('id').eq('slug', candidate);
+                if (excludeId) q = q.neq('id', excludeId);
+                const { data: conflict } = await q.maybeSingle();
+                if (!conflict) return candidate;
+                candidate = `${base}-${suffix}`;
+                suffix++;
+            }
+            return `${base}-${Date.now()}`;
+        };
+
         const variantIds: number[] = [];
 
         for (const variant of (product.variants || [])) {
@@ -467,6 +513,28 @@ export class IAdminServerRepository implements AdminRepository {
                 : (variant.combination_key || null);
             const typeEn = formatVariantLabel(attrValues, 'en', ' / ') || variant.type_en || '';
             const typeAr = formatVariantLabel(attrValues, 'ar', ' / ') || variant.type_ar || '';
+            const rawSlug = variant.slug || `${product.slug}-${slugifyVariantSegment(typeEn) || Date.now()}`;
+
+            // Match existing row for THIS product by:
+            //   1. explicit id
+            //   2. identical combination_key
+            //   3. identical slug (e.g., previously archived/hidden combination regenerated by admin)
+            let matchedExistingId: number | null = null;
+            if (variant.id && existingVarIds.has(Number(variant.id))) {
+                matchedExistingId = Number(variant.id);
+            } else if (comboKey && existingByComboKey.has(comboKey)) {
+                const candidate = existingByComboKey.get(comboKey);
+                if (!variantIds.includes(Number(candidate.id))) {
+                    matchedExistingId = Number(candidate.id);
+                }
+            } else if (rawSlug && existingBySlug.has(rawSlug.toLowerCase())) {
+                const candidate = existingBySlug.get(rawSlug.toLowerCase());
+                if (!variantIds.includes(Number(candidate.id))) {
+                    matchedExistingId = Number(candidate.id);
+                }
+            }
+
+            const finalSlug = await ensureUniqueVariantSlug(rawSlug, matchedExistingId);
 
             const basePayload: Record<string, any> = {
                 name_en: variant.name_en,
@@ -480,7 +548,7 @@ export class IAdminServerRepository implements AdminRepository {
                 type_ar: typeAr,
                 image: variant.image && variant.image.trim() ? variant.image.trim() : null,
                 gallery: variant.gallery || [],
-                slug: variant.slug || `${product.slug}-${slugifyVariantSegment(typeEn) || Date.now()}`,
+                slug: finalSlug,
                 is_visible: variant.is_visible !== false,
             };
 
@@ -488,27 +556,37 @@ export class IAdminServerRepository implements AdminRepository {
                 ...basePayload,
                 sku: variant.sku ? String(variant.sku).trim() : null,
                 is_available: variant.is_available !== false,
+                show_in_listing: variant.show_in_listing !== false,
                 combination_key: comboKey,
             };
 
             let targetVariantId: number | null = null;
-            if (variant.id && existingVarIds.has(Number(variant.id))) {
-                // Update existing variant (with graceful fallback if extended columns aren't migrated yet)
+            if (matchedExistingId) {
+                // Update (or reactivate!) existing variant row — preserves ID and historical order links
                 const { error: updErr } = await supabaseAdmin.schema('store')
                     .from('product_variants')
                     .update(extendedPayload)
-                    .eq('id', variant.id);
+                    .eq('id', matchedExistingId);
 
                 if (updErr) {
-                    console.warn("[IAdminRepository] Extended variant update failed, retrying legacy columns:", updErr.message);
-                    await supabaseAdmin.schema('store')
-                        .from('product_variants')
-                        .update(basePayload)
-                        .eq('id', variant.id);
+                    if (isMissingColErr(updErr)) {
+                        console.warn("[IAdminRepository] Extended variant update failed (missing column), retrying legacy columns:", updErr.message);
+                        const { error: fallbackUpdErr } = await supabaseAdmin.schema('store')
+                            .from('product_variants')
+                            .update(basePayload)
+                            .eq('id', matchedExistingId);
+                        if (fallbackUpdErr) {
+                            console.error("[IAdminRepository] Variant fallback update ERROR:", fallbackUpdErr);
+                            throw fallbackUpdErr;
+                        }
+                    } else {
+                        console.error("[IAdminRepository] Variant update ERROR:", updErr);
+                        throw updErr;
+                    }
                 }
-                targetVariantId = Number(variant.id);
+                targetVariantId = matchedExistingId;
             } else {
-                // Insert NEW variant added during edit mode
+                // Insert genuinely NEW variant
                 const { data: inserted, error: insErr } = await supabaseAdmin.schema('store')
                     .from('product_variants')
                     .insert({
@@ -519,19 +597,24 @@ export class IAdminServerRepository implements AdminRepository {
                     .single();
 
                 if (insErr) {
-                    console.warn("[IAdminRepository] Extended variant insert failed, retrying legacy columns:", insErr.message);
-                    const { data: fallbackIns, error: fallbackErr } = await supabaseAdmin.schema('store')
-                        .from('product_variants')
-                        .insert({
-                            product_id: product.product_id,
-                            ...basePayload,
-                        })
-                        .select('id')
-                        .single();
-                    if (fallbackErr) {
-                        console.error("[IAdminRepository] Variant insert ERROR:", fallbackErr);
-                    } else {
+                    if (isMissingColErr(insErr)) {
+                        console.warn("[IAdminRepository] Extended variant insert failed (missing column), retrying legacy columns:", insErr.message);
+                        const { data: fallbackIns, error: fallbackErr } = await supabaseAdmin.schema('store')
+                            .from('product_variants')
+                            .insert({
+                                product_id: product.product_id,
+                                ...basePayload,
+                            })
+                            .select('id')
+                            .single();
+                        if (fallbackErr) {
+                            console.error("[IAdminRepository] Variant insert ERROR:", fallbackErr);
+                            throw fallbackErr;
+                        }
                         targetVariantId = fallbackIns?.id ?? null;
+                    } else {
+                        console.error("[IAdminRepository] Variant insert ERROR:", insErr);
+                        throw insErr;
                     }
                 } else {
                     targetVariantId = inserted?.id ?? null;
@@ -825,6 +908,7 @@ export class IAdminServerRepository implements AdminRepository {
                         sku: ev?.sku || null,
                         is_available: ev ? ev.is_available !== false : true,
                         is_visible: ev ? ev.is_visible !== false : (v.visible !== false),
+                        show_in_listing: ev ? ev.show_in_listing !== false : true,
                         combination_key: ev?.combination_key || null,
                         attribute_values: variantAttrsMap[v.variant_id] || [],
                         image: v.image_url || v.image || '',
@@ -1009,6 +1093,7 @@ export class IAdminServerRepository implements AdminRepository {
                 sku: v.sku || null,
                 is_available: v.is_available !== false,
                 is_visible: v.is_visible !== false,
+                show_in_listing: v.show_in_listing !== false,
                 combination_key: v.combination_key || null,
                 attribute_values: variantValuesMap[v.id] || [],
                 image: v.image || '',
