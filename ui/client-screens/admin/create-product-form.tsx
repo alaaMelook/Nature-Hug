@@ -260,8 +260,10 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
         console.log("[handleMaterialSelect] material.id:", material.id);
 
         const materialData: ProductMaterialAdminView = {
-            id: material.id, // This is read by DB as material_id
-            material_id: material.id, // Keep for frontend display
+            // Use 0 for newly added links in edit mode so it's inserted as a new product_materials row,
+            // while create mode still derives id from material_id inside processMaterial.
+            id: 0,
+            material_id: material.id,
             grams_used: amount,
 
             // @ts-ignore
@@ -988,9 +990,10 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
                                                                                     sourceMaterials = watch(`variants.${varIndex}.materials`) || [];
                                                                                 }
 
-                                                                                // Clone materials nicely
+                                                                                // Clone materials and reset link id so copies are inserted as new rows for this variant
                                                                                 const clonedMaterials = sourceMaterials.map(m => ({
-                                                                                    ...m
+                                                                                    ...m,
+                                                                                    id: 0
                                                                                 }));
 
                                                                                 setValue(`variants.${index}.materials`, clonedMaterials as any);
@@ -1022,7 +1025,7 @@ export function CreateProductForm({ initialImages, initialCategories, editMode =
                                                                 <div className="flex flex-wrap gap-2">
                                                                     {watch(`variants.${index}.materials`)?.map((mat, mIndex) => (
                                                                         <div key={mIndex} className="flex items-center gap-2 bg-white border rounded-full px-3 py-1 text-xs shadow-sm">
-                                                                            <span className="font-medium text-gray-700">{mat.material_name || `ID: ${mat.id}`}</span>
+                                                                            <span className="font-medium text-gray-700">{mat.material_name || `ID: ${mat.material_id || mat.id}`}</span>
                                                                             <span className="text-gray-500 border-l pl-2 ml-1">{mat.grams_used} {mat.measurement_unit}</span>
                                                                             <button
                                                                                 type="button"

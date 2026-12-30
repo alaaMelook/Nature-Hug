@@ -391,63 +391,116 @@ export class IAdminServerRepository implements AdminRepository {
             }
         }
 
-        // 2. Update main product materials
-        if (product.materials && product.materials.length > 0) {
-            // Track IDs for deletion
-            const materialIds: number[] = [];
+        // Helper: safely sync product_materials for a specific (product_id, variant_id) scope.
+        // Avoids fragile onConflict upserts (especially with variant_id IS NULL) and prevents
+        // updating rows belonging to other products/variants when a client sends admin material.id.
+        const syncProductMaterials = async (
+            productId: number,
+            variantId: number | null,
+            materials: ProductAdminView['materials'] | undefined
+        ) => {
+            if (materials === undefined) return;
 
-            for (const mat of product.materials) {
-                console.log("[IAdminRepository] Updating material:", mat);
+            let fetchQuery = supabaseAdmin.schema('store')
+                .from('product_materials')
+                .select('id, material_id')
+                .eq('product_id', productId);
 
-                if (mat.id && typeof mat.id === 'number' && mat.id > 0) {
-                    // Update existing material link
+            if (variantId === null) {
+                fetchQuery = fetchQuery.is('variant_id', null);
+            } else {
+                fetchQuery = fetchQuery.eq('variant_id', variantId);
+            }
+
+            const { data: existingRows, error: fetchError } = await fetchQuery;
+            if (fetchError) {
+                console.error("[IAdminRepository] Failed to fetch existing product_materials:", fetchError);
+                throw fetchError;
+            }
+
+            const existingById = new Map<number, number>();
+            const existingByMaterialId = new Map<number, number>();
+            for (const row of existingRows || []) {
+                existingById.set(Number(row.id), Number(row.id));
+                if (row.material_id !== null && row.material_id !== undefined) {
+                    existingByMaterialId.set(Number(row.material_id), Number(row.id));
+                }
+            }
+
+            const keptIds: number[] = [];
+
+            for (const mat of materials) {
+                const materialId = Number(mat.material_id || 0);
+                if (!materialId) continue;
+
+                const matchedLinkId =
+                    (mat.id && typeof mat.id === 'number' && existingById.has(Number(mat.id)))
+                        ? Number(mat.id)
+                        : (existingByMaterialId.get(materialId) ?? null);
+
+                const payload = {
+                    grams_used: mat.grams_used,
+                    measurement_unit: mat.measurement_unit || 'gm',
+                };
+
+                if (matchedLinkId && !keptIds.includes(matchedLinkId)) {
                     const { error: matError } = await supabaseAdmin.schema('store')
                         .from('product_materials')
-                        .update({
-                            grams_used: mat.grams_used,
-                            measurement_unit: mat.measurement_unit || 'gm'
-                        })
-                        .eq('id', mat.id);
+                        .update(payload)
+                        .eq('id', matchedLinkId);
 
                     if (matError) {
                         console.error("[IAdminRepository] Material update error:", matError);
-                    } else {
-                        console.log("[IAdminRepository] Material updated successfully, id:", mat.id);
-                        materialIds.push(mat.id);
+                        throw matError;
                     }
+                    keptIds.push(matchedLinkId);
                 } else {
-                    // Upsert new material link (handles duplicate key)
                     const { data: newMat, error: insertError } = await supabaseAdmin.schema('store')
                         .from('product_materials')
-                        .upsert({
-                            product_id: product.product_id,
-                            variant_id: null,
-                            material_id: mat.material_id,
-                            grams_used: mat.grams_used,
-                            measurement_unit: mat.measurement_unit || 'gm'
-                        }, { onConflict: 'product_id, variant_id, material_id' })
+                        .insert({
+                            product_id: productId,
+                            variant_id: variantId,
+                            material_id: materialId,
+                            ...payload,
+                        })
                         .select('id')
                         .single();
 
                     if (insertError) {
                         console.error("[IAdminRepository] Material insert error:", insertError);
-                    } else {
-                        console.log("[IAdminRepository] Material inserted successfully, id:", newMat?.id);
-                        if (newMat?.id) materialIds.push(newMat.id);
+                        throw insertError;
+                    }
+                    if (newMat?.id) {
+                        keptIds.push(Number(newMat.id));
                     }
                 }
             }
 
-            // Delete materials not in current list
-            if (materialIds.length > 0) {
-                await supabaseAdmin.schema('store')
-                    .from('product_materials')
-                    .delete()
-                    .eq('product_id', product.product_id)
-                    .is('variant_id', null)
-                    .not('id', 'in', `(${materialIds.join(',')})`);
+            // Delete materials removed from the current list (including when list is now empty)
+            let deleteQuery = supabaseAdmin.schema('store')
+                .from('product_materials')
+                .delete()
+                .eq('product_id', productId);
+
+            if (variantId === null) {
+                deleteQuery = deleteQuery.is('variant_id', null);
+            } else {
+                deleteQuery = deleteQuery.eq('variant_id', variantId);
             }
-        }
+
+            if (keptIds.length > 0) {
+                deleteQuery = deleteQuery.not('id', 'in', `(${keptIds.join(',')})`);
+            }
+
+            const { error: deleteError } = await deleteQuery;
+            if (deleteError) {
+                console.error("[IAdminRepository] Material delete error:", deleteError);
+                throw deleteError;
+            }
+        };
+
+        // 2. Update main product materials
+        await syncProductMaterials(product.product_id, null, product.materials);
 
         // 3. Sync assigned product variant attributes & combinations
         const {
@@ -634,53 +687,7 @@ export class IAdminServerRepository implements AdminRepository {
                 }
 
                 // Update variant materials
-                if (variant.materials && variant.materials.length > 0) {
-                    const variantMaterialIds: number[] = [];
-
-                    for (const mat of variant.materials) {
-                        if (mat.id && typeof mat.id === 'number' && mat.id > 0) {
-                            const { error: matError } = await supabaseAdmin.schema('store')
-                                .from('product_materials')
-                                .update({
-                                    grams_used: mat.grams_used,
-                                    measurement_unit: mat.measurement_unit || 'gm'
-                                })
-                                .eq('id', mat.id);
-
-                            if (!matError) {
-                                variantMaterialIds.push(mat.id);
-                            }
-                        } else {
-                            const { data: newMat, error: insertError } = await supabaseAdmin.schema('store')
-                                .from('product_materials')
-                                .upsert({
-                                    product_id: product.product_id,
-                                    variant_id: targetVariantId,
-                                    material_id: mat.material_id,
-                                    grams_used: mat.grams_used,
-                                    measurement_unit: mat.measurement_unit || 'gm'
-                                }, { onConflict: 'product_id, variant_id, material_id' })
-                                .select('id')
-                                .single();
-
-                            if (insertError) {
-                                console.error("[IAdminRepository] Variant material insert ERROR:", insertError);
-                            } else if (newMat?.id) {
-                                variantMaterialIds.push(newMat.id);
-                            }
-                        }
-                    }
-
-                    // Delete variant materials not in current list
-                    if (variantMaterialIds.length > 0) {
-                        await supabaseAdmin.schema('store')
-                            .from('product_materials')
-                            .delete()
-                            .eq('product_id', product.product_id)
-                            .eq('variant_id', targetVariantId)
-                            .not('id', 'in', `(${variantMaterialIds.join(',')})`);
-                    }
-                }
+                await syncProductMaterials(product.product_id, targetVariantId, variant.materials);
             }
         }
 
